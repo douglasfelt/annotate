@@ -1,0 +1,16 @@
+.env
+.venv/
+__pycache__/
+*.epub
+
+# Emacs backup, auto-save, and lock files
+*~
+\#*\#
+.\#*
+
+# Emacs desktop / session / projectile / LSP caches (if created locally)
+.emacs.desktop
+.emacs.desktop.lock
+.projectile
+.lsp/
+.eglot/

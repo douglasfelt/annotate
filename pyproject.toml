@@ -1,0 +1,21 @@
+[project]
+name = "annotate"
+version = "0.1.0"
+description = "Use GPT to annotate chinese texts"
+authors = [
+    { name = "Doug Felt", email = "dougfelt@gmail.com" }
+]
+requires-python = ">=3.10"
+dependencies = [
+    "beautifulsoup4>=4.15.0",
+    "ebooklib>=0.21",
+    "openai>=3.76.1",
+    "pydantic>=2.14.4",
+    "python-dotenv>=1.2.5",
+]
+
+[tool.uv]
+package = false
+
+[project.scripts]
+annotate = "main"
