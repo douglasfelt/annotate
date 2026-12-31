@@ -44,9 +44,16 @@ class PhraseChunk(BaseModel):
     chinese: str = Field(description="Clause or phrase segment split at natural punctuation (commas, semicolons, colons).")
     pinyin: str = Field(description="Hanyu Pinyin with tone marks and natural word spacing for this phrase.")
 
+
 class NoteItem(BaseModel):
     term: str = Field(description="The Chinese character, word, particle, idiom, or cultural term explained.")
     pinyin: str = Field(description="Pinyin with tone marks for this specific usage.")
+    english_anchor: str = Field(
+        description=(
+            "The exact English word or phrase in this sentence's 'english' translation that corresponds to 'term' "
+            "(or a concise 1–5 word English gloss if the term is a grammatical particle omitted in English)."
+        )
+    )
     category: Literal["grammar", "vocabulary", "cultural"] = Field(
         description=(
             "'grammar' for classical particles, syntax, and pronouns; "
@@ -76,18 +83,29 @@ SYSTEM_PROMPT = """You are an expert translator, sinologist, and annotator of Qi
 
 For each paragraph provided:
 1. Break the paragraph into complete sentences (ending at 。！？).
-2. Split each sentence into shorter clause-level phrase chunks at internal punctuation (such as ，、；：) so long classical sentences are easy to follow, pairing each Chinese phrase with accurate Hanyu Pinyin (using tone marks and natural word grouping).
+2. Split each sentence into shorter clause-level phrase chunks at internal punctuation (such as ，、；：) so long classical sentences are easy to follow. IMPORTANT: Preserve all original Chinese punctuation (commas, periods, quotation marks, etc.) attached to the end of the phrase chunk where it occurs—never strip punctuation.
 3. Provide a fluent, faithful English translation of the full sentence.
+   - NARRATIVE VOICE & PRONOUN CONSISTENCY: This work is an autobiographical first-person memoir narrated by Shen Fu (余 / 吾 = "I"). Pre-modern Chinese frequently omits subjects and pronouns across long stretches of text. Whenever a verb lacks an explicit subject and refers to the narrator (Shen Fu) or the narrator and his wife Yun (芸) together, consistently supply first-person pronouns ("I", "me", "my", "we", "us", "our"). NEVER drift into third-person ("he", "she", "they", "them") for actions performed by Shen Fu or the couple together unless the text explicitly shifts to describing third parties alone.
 4. Provide thorough, informative notes for Western readers, classifying each note into exactly one of three categories:
    - "grammar": Classical pronouns on first appearance (e.g., 余 yú for 'I', 吾 wú, 君 jūn, 汝 rǔ), classical particles and function words (e.g., 之 zhī, 者 zhě, 也 yě, 矣 yǐ, 焉 yān, 哉 zāi, 而 ér, 以 yǐ, 其 qí), and classical syntactic patterns, explaining how they differ from modern Mandarin.
    - "vocabulary": Individual characters or words used in an older classical sense that differs from modern Mandarin, as well as four-character idioms (chengyu) and figurative expressions.
-   - "cultural": Qing-dynasty social customs, historical context, Suzhou/regional geography, architecture/gardens, clothing, and classical literary allusions. Write these notes clearly enough that they also read smoothly alongside an English-only translation without requiring knowledge of Chinese grammar.
+   - "cultural": Qing-dynasty social customs, historical context, Suzhou/regional geography, architecture/gardens, clothing, extended family relationships, and classical literary allusions.  Identify the author and dynasty of all referenced works.
+  Also:
+    - Always populate `english_anchor` with the exact English phrase from your translation that the note explains, and write the note so it reads smoothly alongside the English text.
+    - Avoid comments in the notes about the author's intent in describing things a certain way; focus on the more general use of the term.
+    - When explaining traditional dates (e.g. "Guǐwèi year of the Qiánlóng reign") always provide the Western equivalent date/year)
+
+
+STYLE CONVENTIONS FOR ENGLISH TRANSLATIONS & NOTES:
+- Pinyin orthography: Use standard Hanyu Pinyin with tone marks in pinyin fields and notes. Join syllables within multi-syllable words (e.g., "Yǐwèi", "Qiánlóng", "Sūzhōu") and capitalize proper nouns, personal names, place names, reign eras, and cyclical year names (e.g., "Yǐwèi year of the Qiánlóng reign").
+- Quotation marks & literary titles: Always use typographic curly double quotes (“ ”) and curly single quotes/apostrophes (‘ ’)—never straight ASCII quotes (" or '). Format titles of books, poems, and plays in Title Case enclosed in curly double quotes (e.g., “Song of the Pipa” or “Romance of the Western Chamber”) rather than raw Chinese book-title brackets 《》 inside English prose.
 
 CRITICAL RULE ON REPETITION:
-You will be given a running list of (term | pinyin | meaning) entries that have ALREADY been explained to the reader earlier in the book.
-- Do NOT generate a note if the term appears with the SAME meaning or grammatical function already listed.
-- DO generate a new note if a listed character appears with a DIFFERENT meaning or grammatical role, or if a new term needs explanation.
-- Keep 'meaning' in each NoteItem short and specific so future passes can distinguish homographs/polysemous words."""
+You will be given a running list of (term | pinyin | meaning) entries ALREADY explained earlier in the book.
+- Before creating ANY note, check if `term` is already in that list.
+- If `term` is already listed with the same basic meaning or grammatical role—even if phrased slightly differently—SKIP IT.
+- Only add a new note for an already-listed `term` if it is used as a completely different part of speech or unrelated meaning.
+"""
 
 def generate_book_metadata(epub_path: Path, reasoning_effort: str) -> dict:
     """Extracts Dublin Core metadata from the EPUB and translates title/author via gpt-6-luna."""
@@ -130,10 +148,42 @@ Is Project Gutenberg source: {'Yes — set source_note to "Sourced from the Proj
     meta = response.choices[0].message.parsed
     return {"type": "metadata", **meta.model_dump()}
 
+TERMINAL_PUNCT = ("。", "！", "？", "」", "』", "…")
+
+def split_long_paragraph(text: str, max_chars: int = 900) -> List[str]:
+    """Fallback splitter only if a single real paragraph still exceeds max_chars."""
+    if len(text) <= max_chars:
+        return [text]
+    sentences = re.findall(r"[^。！？]+[。！？]+[」』”’]*|[^。！？]+$", text)
+    chunks = []
+    current = ""
+    for sent in sentences:
+        if current and len(current) + len(sent) > max_chars:
+            chunks.append(current)
+            current = sent
+        else:
+            current += sent
+    if current:
+        chunks.append(current)
+    return chunks
+
+def is_chapter_heading(text: str) -> bool:
+    """True only for scroll/chapter headings containing '卷' (never short closing lines of paragraphs)."""
+    cjk_count = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+    if cjk_count < 2:
+        return False
+    return "卷" in text and len(text) <= 25 and not text.endswith(TERMINAL_PUNCT)
+
 def extract_chinese_paragraphs(epub_path: Path) -> List[str]:
-    """Extracts Chinese headings and paragraphs in exact spine order (EPUB2 & EPUB3 safe)."""
+    """
+    Extracts true Chinese paragraphs from Gutenberg EPUBs:
+    - Skips Gutenberg header/title boilerplate.
+    - Unwraps ~32-char hard line wraps without inserting spaces.
+    - Detects real paragraph endings where short lines end with terminal punctuation.
+    - Merges <p> tags that Gutenberg split mid-sentence across page boundaries.
+    """
     book = epub.read_epub(str(epub_path))
-    paragraphs = []
+    raw_paragraphs = []
 
     for item_id, _linear in book.spine:
         item = book.get_item_with_id(item_id)
@@ -144,12 +194,66 @@ def extract_chinese_paragraphs(epub_path: Path) -> List[str]:
         for tag in soup.find_all(["h1", "h2", "h3", "p"]):
             if tag.find_parent(["h1", "h2", "h3", "p"]):
                 continue
-            text = tag.get_text(strip=True)
-            cjk_count = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
-            if cjk_count >= 2:
-                paragraphs.append(text)
 
-    return paragraphs
+            raw_text = tag.get_text()
+            if "project gutenberg" in raw_text.lower() or raw_text.strip().startswith("Title:"):
+                continue
+
+            cjk_count = sum(1 for ch in raw_text if "\u4e00" <= ch <= "\u9fff")
+            if cjk_count < 2:
+                continue
+
+            lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
+            current_para = ""
+
+            for ln in lines:
+                ln_clean = re.sub(r"\s+", " ", ln).strip()
+                if is_chapter_heading(ln_clean):
+                    if current_para:
+                        raw_paragraphs.append(current_para)
+                        current_para = ""
+                    raw_paragraphs.append(ln_clean)
+                    continue
+
+                ln_no_space = ln_clean.replace(" ", "")
+                current_para += ln_no_space
+
+                # A line shorter than 28 chars ending in terminal punctuation marks a paragraph break
+                if len(ln_no_space) < 28 and current_para.endswith(TERMINAL_PUNCT):
+                    raw_paragraphs.append(current_para)
+                    current_para = ""
+
+            if current_para:
+                raw_paragraphs.append(current_para)
+
+    # Merge any paragraphs that Gutenberg split mid-sentence across <p> tags
+    merged = []
+    buffer = ""
+    for block in raw_paragraphs:
+        if is_chapter_heading(block):
+            if buffer:
+                merged.append(buffer)
+                buffer = ""
+            merged.append(block)
+            continue
+
+        buffer = f"{buffer}{block}" if buffer else block
+        if buffer.endswith(TERMINAL_PUNCT):
+            merged.append(buffer)
+            buffer = ""
+
+    if buffer:
+        merged.append(buffer)
+
+    # Safety cap in case any single real paragraph is unusually long
+    final_paragraphs = []
+    for block in merged:
+        if is_chapter_heading(block):
+            final_paragraphs.append(block)
+        else:
+            final_paragraphs.extend(split_long_paragraph(block, max_chars=900))
+
+    return final_paragraphs
 
 def load_state() -> tuple[int, bool, List[dict]]:
     """Returns (completed_paragraph_count, has_metadata, glossary)."""

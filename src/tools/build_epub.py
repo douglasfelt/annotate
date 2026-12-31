@@ -2,7 +2,7 @@ import html
 import json
 from pathlib import Path
 import re
-from typing import List
+from typing import List, Literal
 
 from ebooklib import epub
 
@@ -241,21 +241,31 @@ def group_into_chapters(records: List[dict]) -> tuple[List[dict], List[dict]]:
     return front_matter, chapters
 
 
-def format_notes_list(
-    notes: List[dict], include_meaning: bool = True, include_pinyin: bool = False
-) -> str:
+def format_notes_list(notes: List[dict], lang_mode: Literal["zh", "en"] = "zh") -> str:
+    """
+    Formats note items symmetrically for each section:
+    - lang_mode="en": <strong>English</strong> <em>(Chinese, pinyin)</em>: note
+    - lang_mode="zh": <strong>Chinese</strong> <em>(pinyin, English)</em>: note
+    """
     if not notes:
         return ""
     items = []
     for n in notes:
         term = html.escape(n["term"])
+        py = html.escape(n["pinyin"]) if n.get("pinyin") else ""
+        en_gloss = html.escape(n.get("english_anchor") or n.get("meaning") or "")
         note = html.escape(n["note"])
-        py_part = f" ({html.escape(n['pinyin'])})" if include_pinyin and n.get("pinyin") else ""
-        if include_meaning and n.get("meaning"):
-            meaning = html.escape(n["meaning"])
-            items.append(f"<li><strong>{term}{py_part} — {meaning}:</strong> {note}</li>")
+
+        if lang_mode == "en":
+            lead = en_gloss or term
+            paren_parts = [p for p in (term, py) if p]
+            paren = f" <em>({', '.join(paren_parts)})</em>" if paren_parts else ""
+            items.append(f"<li><strong>{lead}</strong>{paren}: {note}</li>")
         else:
-            items.append(f"<li><strong>{term}{py_part}:</strong> {note}</li>")
+            paren_parts = [p for p in (py, en_gloss) if p]
+            paren = f" <em>({', '.join(paren_parts)})</em>" if paren_parts else ""
+            items.append(f"<li><strong>{term}</strong>{paren}: {note}</li>")
+
     return '<ul lang="en" class="en-note">' + "".join(items) + "</ul>"
 
 
@@ -296,9 +306,7 @@ def build_chinese_chapter_html(chapter_num: int, title: str, records: List[dict]
                         phrase_notes.append(n)
                         matched_note_ids.add(i)
 
-                phrase_notes_html = format_notes_list(
-                    phrase_notes, include_meaning=True, include_pinyin=False
-                )
+                phrase_notes_html = format_notes_list(phrase_notes, lang_mode="zh")
 
                 para_tokens.append(
                     f'<a id="{ref_id}" href="#{note_id}" epub:type="noteref" class="zh-phrase">{zh}</a>'
@@ -332,9 +340,7 @@ def build_chinese_chapter_html(chapter_num: int, title: str, records: List[dict]
                 sent_py = html.escape(
                     " ".join(ph["pinyin"] for ph in phrases).strip()
                 )
-                sent_notes_html = format_notes_list(
-                    sentence_notes, include_meaning=True, include_pinyin=False
-                )
+                sent_notes_html = format_notes_list(sentence_notes, lang_mode="zh")
 
                 hidden_popups.append(
                     f'<aside id="{s_note_id}" epub:type="footnote" class="popup-entry">'
@@ -379,8 +385,8 @@ def build_english_chapter_html(chapter_num: int, title: str, records: List[dict]
                 para_tokens.append(
                     f'{en}<a id="{ref_id}" href="#{note_id}" epub:type="noteref" class="sent-ref">[{note_counter}]</a> '
                 )
+                notes_html = format_notes_list(cultural_notes, lang_mode="en")
 
-                notes_html = format_notes_list(cultural_notes, include_meaning=False, include_pinyin=True)
                 cultural_popups.append(
                     f'<aside id="{note_id}" epub:type="footnote" class="popup-entry">'
                     f"{notes_html}"
