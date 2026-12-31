@@ -354,7 +354,7 @@ def build_chinese_chapter_html(chapter_num: int, title: str, records: List[dict]
                 hidden_popups.append(
                     f'<aside id="{s_note_id}" epub:type="footnote" class="popup-entry">'
                     f'<div><span class="note-head-zh">{zh_sent}</span> '
-                    f'<span class="note-head-py en-note" lang="en">({py})</span> '
+                    f'<span class="note-head-py en-note" lang="en">({sent_py})</span> '
                     f'<a href="#{s_ref_id}" class="backlink">[&#8617;]</a></div>'
                     f"{sent_notes_html}"
                     f"</aside>"
