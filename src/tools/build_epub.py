@@ -28,12 +28,6 @@ h1.chapter-title {
     margin-top: 1em;
     margin-bottom: 1em;
 }
-p.zh-para {
-    font-size: 1.25em;
-    text-indent: 2em;
-    margin-top: 0;
-    margin-bottom: 1.1em;
-}
 p.en-para {
     font-size: 1.05em;
     line-height: 1.65;
@@ -42,11 +36,14 @@ p.en-para {
     margin-bottom: 1em;
 }
 p.zh-para {
+    font-family: "Noto Serif CJK TC", "Noto Serif CJK SC", "Source Han Serif TC", "Songti SC", serif;
     font-size: 1.25em;
-    text-indent: 2em;
-    text-align: justify;
-    text-justify: inter-ideograph;
-    line-break: strict;
+    text-indent: 2ic;
+    text-align: start;
+    line-break: anywhere;
+    word-break: break-all;
+    hanging-punctuation: none;
+    font-feature-settings: "halt" 0, "palt" 0, "chws" 0, "vchw" 0;
     margin-top: 0;
     margin-bottom: 1.1em;
 }
@@ -60,6 +57,8 @@ a.sent-ref {
     font-size: 1em;
     vertical-align: baseline;
     white-space: nowrap;
+    line-break: normal;
+    word-break: normal;
     text-decoration: none;
     color: inherit;
     margin: 0;
@@ -144,6 +143,13 @@ aside.popup-entry ul {
 .en-note {
     font-family: Georgia, "Times New Roman", serif;
 }
+.fw-cell {
+    display: inline-block;
+    width: 1ic;
+    text-align: center;
+    text-indent: 0;
+}
+
 """
 
 
@@ -166,7 +172,8 @@ FULLWIDTH_DIGITS = str.maketrans("0123456789", "０１２３４５６７８９")
 
 def format_fullwidth_ref(num: int) -> str:
     """Formats any integer as full-width bracketed digits (e.g., 〔１４２〕) locked to the 1em CJK grid."""
-    return f"〔{str(num).translate(FULLWIDTH_DIGITS)}〕"
+    digits = str(num).translate(FULLWIDTH_DIGITS)
+    return f'<span class="fw-cell">\uff3B</span>{digits}<span class="fw-cell">\uff3d</span>'
 
 
 def load_records(jsonl_path: Path) -> tuple[dict, List[dict]]:
@@ -435,7 +442,7 @@ def main():
     title_item = epub.EpubHtml(
         title="Title Page",
         file_name="titlepage.xhtml",
-        lang="zh",
+        lang="zh-Hant",
     )
 
     title_item.add_item(style_item)
@@ -447,7 +454,7 @@ def main():
         zh_item = epub.EpubHtml(
             title=ch["zh_title"],
             file_name=f"zh_chap_{idx:02d}.xhtml",
-            lang="zh",
+            lang="zh-Hant",
         )
         zh_item.add_item(style_item)
         zh_item.content = build_chinese_chapter_html(
