@@ -93,7 +93,10 @@ aside.popup-entry {
 .backlink {
     text-decoration: none;
     font-weight: bold;
-    margin-left: 0.4em;
+}
+.return-link {
+    text-align: right;
+    margin-top: 0.5em;
 }
 .title-page {
     text-align: center;
@@ -321,10 +324,9 @@ def build_chinese_chapter_html(chapter_num: int, title: str, records: List[dict]
                 )
                 hidden_popups.append(
                     f'<aside id="{note_id}" epub:type="footnote" class="popup-entry">'
-                    f'<div><span class="note-head-zh">{zh}</span> '
-                    f'<span class="note-head-py en-note" lang="en">({py})</span> '
-                    f'<a href="#{ref_id}" class="backlink">[&#8617;]</a></div>'
+                    f'<div><span class="note-head-py en-note" lang="en">({py})</span></div>'
                     f"{phrase_notes_html}"
+                    f'<div class="return-link"><a href="#{ref_id}" class="backlink">[&#8617;]</a></div>'
                     f"</aside>"
                 )
                 phrase_counter += 1
@@ -353,10 +355,10 @@ def build_chinese_chapter_html(chapter_num: int, title: str, records: List[dict]
 
                 hidden_popups.append(
                     f'<aside id="{s_note_id}" epub:type="footnote" class="popup-entry">'
-                    f'<div><span class="note-head-zh">{zh_sent}</span> '
-                    f'<span class="note-head-py en-note" lang="en">({sent_py})</span> '
-                    f'<a href="#{s_ref_id}" class="backlink">[&#8617;]</a></div>'
+                    f'<div><span class="note-head-zh">{zh_sent}</span></div>'
+                    f'<div><span class="note-head-py en-note" lang="en">({sent_py})</span></div>'
                     f"{sent_notes_html}"
+                    f'<div class="return-link"><a href="#{s_ref_id}" class="backlink">[&#8617;]</a></div>'
                     f"</aside>"
                 )
                 sent_counter += 1
@@ -399,7 +401,7 @@ def build_english_chapter_html(chapter_num: int, title: str, records: List[dict]
                 cultural_popups.append(
                     f'<aside id="{note_id}" epub:type="footnote" class="popup-entry">'
                     f"{notes_html}"
-                    f'<a href="#{ref_id}" class="backlink">[&#8617;]</a>'
+                    f'<div class="return-link"><a href="#{ref_id}" class="backlink">[&#8617;]</a></div>'
                     f"</aside>"
                 )
                 note_counter += 1
