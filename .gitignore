@@ -3,8 +3,11 @@
 __pycache__/
 
 *.epub
-/src/generated
 /notes
+/src/generated/*
+!/src/generated/.gitkeep
+/data/*
+!/data/.gitkeep
 
 # Emacs backup, auto-save, and lock files
 *~
