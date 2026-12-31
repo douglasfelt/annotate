@@ -53,16 +53,32 @@ a.zh-phrase {
     display: inline;
     word-break: normal;
 }
-a.sent-ref {
+/* Chinese chapters: locked to the 1ic ideographic grid */
+a.zh-sent-ref {
+    display: inline-block;
+    text-align: center;
+    text-indent: 0;
     font-size: 1em;
-    vertical-align: baseline;
+    font-family: inherit;
     white-space: nowrap;
     line-break: normal;
     word-break: normal;
+    vertical-align: baseline;
     text-decoration: none;
     color: inherit;
     margin: 0;
 }
+
+/* English chapters: standard Western superscript footnote markers */
+a.en-sent-ref {
+    font-size: 0.72em;
+    vertical-align: super;
+    text-decoration: none;
+    color: inherit;
+    margin-left: 1px;
+    margin-right: 3px;
+}
+
 aside.popup-entry {
     font-size: 0.95em;
     margin-bottom: 0.8em;
@@ -143,13 +159,6 @@ aside.popup-entry ul {
 .en-note {
     font-family: Georgia, "Times New Roman", serif;
 }
-.fw-cell {
-    display: inline-block;
-    width: 1ic;
-    text-align: center;
-    text-indent: 0;
-}
-
 """
 
 
@@ -166,14 +175,6 @@ HALF_TO_FULL_PUNCT = str.maketrans({
 def normalize_zh_width(text: str) -> str:
     """Converts stray ASCII punctuation in Chinese text to full-width so the character grid stays even."""
     return text.translate(HALF_TO_FULL_PUNCT)
-
-
-FULLWIDTH_DIGITS = str.maketrans("0123456789", "０１２３４５６７８９")
-
-def format_fullwidth_ref(num: int) -> str:
-    """Formats any integer as full-width bracketed digits (e.g., 〔１４２〕) locked to the 1em CJK grid."""
-    digits = str(num).translate(FULLWIDTH_DIGITS)
-    return f'<span class="fw-cell">\uff3B</span>{digits}<span class="fw-cell">\uff3d</span>'
 
 
 def load_records(jsonl_path: Path) -> tuple[dict, List[dict]]:
@@ -337,10 +338,11 @@ def build_chinese_chapter_html(chapter_num: int, title: str, records: List[dict]
             if sentence_notes:
                 s_ref_id = f"zh-ref-c{chapter_num}-s{sent_counter}"
                 s_note_id = f"zh-sent-c{chapter_num}-s{sent_counter}"
-                ref_label = format_fullwidth_ref(sent_counter)
 
+                grid_cells = 2 if sent_counter < 100 else 3
                 para_tokens.append(
-                    f'<a id="{s_ref_id}" href="#{s_note_id}" epub:type="noteref" class="sent-ref">{ref_label}</a>'
+                    f'<a id="{s_ref_id}" href="#{s_note_id}" epub:type="noteref"'
+                    f'class="zh-sent-ref" style="width: {grid_cells}ic;">[{sent_counter}]</a>'
                 )
 
                 zh_sent = html.escape(normalize_zh_width(sent["chinese"]))
@@ -390,7 +392,7 @@ def build_english_chapter_html(chapter_num: int, title: str, records: List[dict]
                 ref_id = f"en-ref-c{chapter_num}-n{note_counter}"
                 note_id = f"en-note-c{chapter_num}-n{note_counter}"
                 para_tokens.append(
-                    f'{en}<a id="{ref_id}" href="#{note_id}" epub:type="noteref" class="sent-ref">[{note_counter}]</a> '
+                    f'{en}<a id="{ref_id}" href="#{note_id}" epub:type="noteref" class="en-sent-ref">[{note_counter}]</a> '
                 )
                 notes_html = format_notes_list(cultural_notes, lang_mode="en")
 
