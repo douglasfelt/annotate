@@ -17,5 +17,3 @@ dependencies = [
 [tool.uv]
 package = false
 
-[project.scripts]
-annotate = "main"
