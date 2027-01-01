@@ -29,6 +29,8 @@ h1.chapter-title {
     margin-bottom: 1em;
 }
 p.en-para {
+    position: relative;
+    padding-right: 2.5em;
     font-size: 1.05em;
     line-height: 1.65;
     text-indent: 1.5em;
@@ -36,6 +38,8 @@ p.en-para {
     margin-bottom: 1em;
 }
 p.zh-para {
+    position: relative;
+    padding-right: 2.5em;
     font-family: "Noto Serif CJK TC", "Noto Serif CJK SC", "Source Han Serif TC", "Songti SC", serif;
     font-size: 1.25em;
     text-indent: 2ic;
@@ -47,6 +51,21 @@ p.zh-para {
     margin-top: 0;
     margin-bottom: 1.1em;
 }
+/* Structural numbering markers */
+.para-num, .s-num {
+    position: absolute;
+    right: 0;
+    left: auto;
+    font-size: 0.75em;
+    color: #666;
+    font-weight: normal;
+    text-indent: 0;
+    white-space: nowrap;
+}
+.para-num {
+    top: 0;
+}
+
 a.zh-phrase {
     color: inherit;
     text-decoration: none;
@@ -310,16 +329,16 @@ def format_notes_list_en(notes: List[dict]) -> str:
     return '<ul lang="en" class="en-note">' + "".join(items) + "</ul>"
 
 
-def format_single_endnote_zh(n: dict, backlink_id: str) -> str:
-    """Formats a single Chinese endnote: <strong>Chinese</strong> <em>(pinyin, English)</em>: note [backlink]"""
+def format_single_endnote_zh(n: dict, backlink_id: str, location: str) -> str:
+    """Formats a Chinese endnote with a paragraph.sentence return reference."""
     term, py, en_gloss, note = html.escape(n["term"]), html.escape(n["pinyin"]), html.escape(n["english_anchor"]), html.escape(n["note"])
-    return f'<li><span class="note-lead"><strong>{term}</strong> <em>({py}, {en_gloss})</em></span><span class="note-body">{note} <a href="#{backlink_id}" class="backlink" title="Return to text">[&#8617;]</a></span></li>'
+    return f'<li><span class="note-lead"><strong>{term}</strong> <em>({py}, {en_gloss})</em></span><span class="note-body">{note} <a href="#{backlink_id}" class="backlink" title="Return to text">[{location}&#8617;]</a></span></li>'
 
 
-def format_single_endnote_en(n: dict, backlink_id: str) -> str:
-    """Formats a single English endnote: <strong>English</strong> <em>(Chinese, pinyin)</em>: note [backlink]"""
+def format_single_endnote_en(n: dict, backlink_id: str, location: str) -> str:
+    """Formats an English endnote with a paragraph.sentence return reference."""
     term, py, en_gloss, note = html.escape(n["term"]), html.escape(n["pinyin"]), html.escape(n["english_anchor"]), html.escape(n["note"])
-    return f'<li><span class="note-lead"><strong>{en_gloss}</strong> <em>({term}, {py})</em></span><span class="note-body">{note} <a href="#{backlink_id}" class="backlink" title="Return to text">[&#8617;]</a></span></li>'
+    return f'<li><span class="note-lead"><strong>{en_gloss}</strong> <em>({term}, {py})</em></span><span class="note-body">{note} <a href="#{backlink_id}" class="backlink" title="Return to text">[{location}&#8617;]</a></span></li>'
 
 
 def build_chinese_chapter_html(chapter_num: int, title: str, records: List[dict]) -> tuple[str, list[str]]:
@@ -334,12 +353,19 @@ def build_chinese_chapter_html(chapter_num: int, title: str, records: List[dict]
     visible_endnotes = []
     phrase_counter = 1
     sent_counter = 1
+    para_counter = 1
 
     for rec in records:
         sentences = rec["annotation"].get("sentences", [])
         para_tokens = []
 
+        para_tokens.append(f'<span class="para-num">¶{para_counter}</span>')
+        sent_in_para = 1
+
         for sent in sentences:
+            if sent_in_para > 1 and sent_in_para % 5 == 0:
+                para_tokens.append(f'<span class="s-num">.{sent_in_para:02d}</span>')
+
             phrases = sent.get("phrases") or [
                 {"chinese": sent["chinese"], "pinyin": sent.get("pinyin", "")}
             ]
@@ -412,9 +438,13 @@ def build_chinese_chapter_html(chapter_num: int, title: str, records: List[dict]
             for i, n in enumerate(notes_list):
                 backlink = note_id_to_backlink.get(i, f"zh-ref-c{chapter_num}-s{sent_counter - 1}" if sentence_notes else "")
                 if backlink:
-                    visible_endnotes.append(format_single_endnote_zh(n, backlink))
+                    location = f"{para_counter}.{sent_in_para:02d}"
+                    visible_endnotes.append(format_single_endnote_zh(n, backlink, location))
+
+            sent_in_para += 1
 
         body_parts.append(f'<p class="zh-para">{"".join(para_tokens)}</p>')
+        para_counter += 1
 
     if visible_endnotes:
         body_parts.append('<section epub:type="endnotes" class="endnotes-section">')
@@ -433,12 +463,19 @@ def build_english_chapter_html(chapter_num: int, title: str, records: List[dict]
     hidden_popups = []
     visible_endnotes = []
     note_counter = 1
+    para_counter = 1
 
     for rec in records:
         sentences = rec["annotation"].get("sentences", [])
         para_tokens = []
 
+        para_tokens.append(f'<span class="para-num">¶{para_counter}</span>')
+        sent_in_para = 1
+
         for sent in sentences:
+            if sent_in_para > 1 and sent_in_para % 5 == 0:
+                para_tokens.append(f'<span class="s-num">.{sent_in_para:02d}</span>')
+
             en = html.escape(sent["english"].strip())
             cultural_notes = [
                 n for n in sent.get("notes", []) if n.get("category") == "cultural"
@@ -458,14 +495,18 @@ def build_english_chapter_html(chapter_num: int, title: str, records: List[dict]
                     f"</aside>"
                 )
 
+                location = f"{para_counter}.{sent_in_para:02d}"
                 for n in cultural_notes:
-                    visible_endnotes.append(format_single_endnote_en(n, ref_id))
+                    visible_endnotes.append(format_single_endnote_en(n, ref_id, location))
 
                 note_counter += 1
             else:
                 para_tokens.append(f"{en} ")
 
+            sent_in_para += 1
+
         body_parts.append(f'<p class="en-para">{"".join(para_tokens).strip()}</p>')
+        para_counter += 1
 
     if visible_endnotes:
         body_parts.append('<section epub:type="endnotes" class="endnotes-section">')
