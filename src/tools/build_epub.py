@@ -1,3 +1,4 @@
+import argparse
 import html
 import json
 from pathlib import Path
@@ -341,12 +342,103 @@ def format_single_endnote_en(n: dict, backlink_id: str, location: str) -> str:
     return f'<li><span class="note-lead"><strong>{en_gloss}</strong> <em>({term}, {py})</em></span><span class="note-body">{note} <a href="#{backlink_id}" class="backlink" title="Return to text">[{location}&#8617;]</a></span></li>'
 
 
+BREAK_PUNCT_ZH = set("，、；：。")
+ZH_TO_EN_BREAK = str.maketrans({
+    "，": ",",
+    "、": ",",
+    "；": ";",
+    "：": ":",
+    "。": ".",
+})
+
+def align_phrases_with_sentence(sent_zh: str, phrases: List[dict]) -> tuple[List[dict], str]:
+    """Aligns PhraseChunk items against sent_zh, recovering omitted break punctuation outside <a> links."""
+    aligned = []
+    cur = 0
+    n = len(sent_zh)
+
+    for ph in phrases:
+        ph_zh = ph["chinese"]
+        prefix_chars = []
+        while cur < n and sent_zh[cur] in BREAK_PUNCT_ZH and (not ph_zh or sent_zh[cur] != ph_zh[0]):
+            prefix_chars.append(sent_zh[cur])
+            cur += 1
+
+        link_start = cur
+        link_chars = []
+        suffix_start = None
+        for ch in ph_zh:
+            while cur < n and sent_zh[cur] != ch and sent_zh[cur] in BREAK_PUNCT_ZH:
+                if not link_chars:
+                    prefix_chars.append(sent_zh[cur])
+                    link_start = cur + 1
+                elif suffix_start is None:
+                    suffix_start = cur
+                cur += 1
+            if cur >= n or sent_zh[cur] != ch:
+                raise ValueError(
+                    f"Cannot align phrase {ph_zh!r} with sentence {sent_zh!r} at offset {cur}."
+                )
+            if not link_chars and ch in BREAK_PUNCT_ZH:
+                prefix_chars.append(ch)
+                link_start = cur + 1
+            elif suffix_start is None:
+                link_chars.append(ch)
+            cur += 1
+
+        prefix = "".join(prefix_chars)
+        link_text = "".join(link_chars)
+        suffix = "" if suffix_start is None else sent_zh[suffix_start:cur]
+        aligned.append({
+            "prefix": prefix,
+            "link_text": link_text,
+            "suffix": suffix,
+            "pinyin": ph.get("pinyin", ""),
+            "span": (link_start, cur),
+        })
+
+    trailing = sent_zh[cur:]
+    return aligned, trailing
+
+def reconstruct_sentence_pinyin(aligned: List[dict], trailing: str) -> str:
+    """Joins phrase pinyin chunks with break punctuation restored for the sentence popup."""
+    tokens: List[str] = []
+    for seg in aligned:
+        prefix_en = seg["prefix"].translate(ZH_TO_EN_BREAK)
+        if prefix_en and tokens:
+            tokens[-1] = f"{tokens[-1]}{prefix_en}"
+
+        py = seg["pinyin"].strip()
+        suffix_punct = "".join(ch for ch in seg["suffix"] if ch in BREAK_PUNCT_ZH).translate(ZH_TO_EN_BREAK)
+        if suffix_punct:
+            if py.endswith(("”", "’")):
+                py = f"{py[:-1]}{suffix_punct}{py[-1]}"
+            else:
+                py = f"{py}{suffix_punct}"
+        if py:
+            tokens.append(py)
+
+    trailing_punct = "".join(ch for ch in trailing if ch in BREAK_PUNCT_ZH).translate(ZH_TO_EN_BREAK)
+    if trailing_punct and tokens:
+        if tokens[-1].endswith(("”", "’")):
+            tokens[-1] = f"{tokens[-1][:-1]}{trailing_punct}{tokens[-1][-1]}"
+        else:
+            tokens[-1] = f"{tokens[-1]}{trailing_punct}"
+    return " ".join(tokens).strip()
+
+def note_fits_span(note: dict, span_start: int, span_end: int) -> bool:
+    """True when all char_spans of a note fall within [span_start, span_end)."""
+    char_spans = note.get("char_spans") or []
+    if not char_spans:
+        return False
+    return all(span_start <= cs[0] and cs[1] <= span_end for cs in char_spans)
+
 def build_chinese_chapter_html(chapter_num: int, title: str, records: List[dict]) -> tuple[str, list[str]]:
     """
     Chinese-only chapter:
-    - Tapping a phrase pops up its Chinese + pinyin + vocabulary/grammar notes for terms inside that phrase.
-    - Tapping 〔N〕 pops up the full Chinese sentence + pinyin + cultural/spanning notes.
-    - Every endnote uses the unified layout: Bold Chinese (pinyin) [↩] followed by optional bulleted notes.
+    - Tapping a phrase pops up its pinyin + vocabulary/grammar notes for terms inside that phrase.
+    - Tapping [N] pops up the full Chinese sentence + pinyin + cultural/spanning notes.
+    - Every endnote uses the unified layout: Bold Chinese (pinyin, English) followed by note and [para.sent↩].
     """
     body_parts = [f'<h1 class="chapter-title">{html.escape(title)}</h1>']
     hidden_popups = []
@@ -369,21 +461,24 @@ def build_chinese_chapter_html(chapter_num: int, title: str, records: List[dict]
             phrases = sent.get("phrases") or [
                 {"chinese": sent["chinese"], "pinyin": sent.get("pinyin", "")}
             ]
+            aligned, trailing = align_phrases_with_sentence(sent["chinese"], phrases)
             notes_list = sent.get("notes", [])
             matched_note_ids = set()
             note_id_to_backlink = {}
 
-            # 1. Phrase tap targets -> Unified Chinese (pinyin) + vocabulary/grammar notes
-            for ph in phrases:
-                raw_zh = normalize_zh_width(ph["chinese"])
-                zh = html.escape(raw_zh)
-                py = html.escape(ph["pinyin"])
+            # 1. Phrase tap targets -> Pinyin + vocabulary/grammar notes within phrase char_spans
+            for seg in aligned:
+                prefix_html = html.escape(normalize_zh_width(seg["prefix"]))
+                zh = html.escape(normalize_zh_width(seg["link_text"]))
+                suffix_html = html.escape(normalize_zh_width(seg["suffix"]))
+                py = html.escape(seg["pinyin"])
+                p_start, p_end = seg["span"]
                 ref_id = f"zh-ref-c{chapter_num}-p{phrase_counter}"
                 note_id = f"zh-py-c{chapter_num}-p{phrase_counter}"
 
                 phrase_notes = []
                 for i, n in enumerate(notes_list):
-                    if n.get("category") in ("vocabulary", "grammar") and n.get("term") in raw_zh:
+                    if n.get("category") in ("vocabulary", "grammar") and note_fits_span(n, p_start, p_end):
                         phrase_notes.append(n)
                         matched_note_ids.add(i)
                         if i not in note_id_to_backlink:
@@ -392,7 +487,7 @@ def build_chinese_chapter_html(chapter_num: int, title: str, records: List[dict]
                 phrase_notes_html = format_notes_list_zh(phrase_notes)
 
                 para_tokens.append(
-                    f'<a id="{ref_id}" href="popups.xhtml#{note_id}" epub:type="noteref" class="zh-phrase">{zh}</a>'
+                    f'{prefix_html}<a id="{ref_id}" href="popups.xhtml#{note_id}" epub:type="noteref" class="zh-phrase">{zh}</a>{suffix_html}'
                 )
                 hidden_popups.append(
                     f'<aside id="{note_id}" epub:type="footnote" class="popup-entry">'
@@ -402,7 +497,10 @@ def build_chinese_chapter_html(chapter_num: int, title: str, records: List[dict]
                 )
                 phrase_counter += 1
 
-            # 2. Sentence 〔N〕 tap target -> Unified Chinese sentence (pinyin) + cultural/spanning notes
+            if trailing:
+                para_tokens.append(html.escape(normalize_zh_width(trailing)))
+
+            # 2. Sentence [N] tap target -> Unified Chinese sentence (pinyin) + cultural/spanning notes
             sentence_notes = [
                 n for i, n in enumerate(notes_list)
                 if n.get("category") == "cultural" or i not in matched_note_ids
@@ -419,9 +517,7 @@ def build_chinese_chapter_html(chapter_num: int, title: str, records: List[dict]
                 )
 
                 zh_sent = html.escape(normalize_zh_width(sent["chinese"]))
-                sent_py = html.escape(
-                    " ".join(ph["pinyin"] for ph in phrases).strip()
-                )
+                sent_py = html.escape(reconstruct_sentence_pinyin(aligned, trailing))
                 sent_notes_html = format_notes_list_zh(sentence_notes)
 
                 hidden_popups.append(
@@ -520,10 +616,31 @@ def build_english_chapter_html(chapter_num: int, title: str, records: List[dict]
 
 
 def main():
-    if not INPUT_JSONL.exists():
-        raise FileNotFoundError(f"Could not find {INPUT_JSONL}. Run generate.py first.")
+    parser = argparse.ArgumentParser(
+        description="Build a dual Chinese/English annotated EPUB from an annotated JSONL file."
+    )
+    parser.add_argument(
+        "--input",
+        type=Path,
+        default=INPUT_JSONL,
+        help=f"Input JSONL path (default: {INPUT_JSONL}).",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=OUTPUT_EPUB,
+        help=f"Output EPUB path (default: {OUTPUT_EPUB}).",
+    )
+    args = parser.parse_args()
 
-    metadata, records = load_records(INPUT_JSONL)
+    input_jsonl = args.input
+    output_epub = args.output
+
+    if not input_jsonl.exists():
+        raise FileNotFoundError(f"Could not find {input_jsonl}. Run generate.py first.")
+
+    output_epub.parent.mkdir(parents=True, exist_ok=True)
+    metadata, records = load_records(input_jsonl)
     front_matter, chapters = group_into_chapters(records)
 
     book = epub.EpubBook()
@@ -603,8 +720,8 @@ def main():
     book.add_item(nav_item)
     book.spine = [title_item, nav_item] + zh_epub_chapters + en_epub_chapters + [(popups_item, 'no')]
 
-    epub.write_epub(str(OUTPUT_EPUB), book)
-    print(f"Built {OUTPUT_EPUB} with {len(chapters)} chapters in both Chinese and English sections.")
+    epub.write_epub(str(output_epub), book)
+    print(f"Built {output_epub} with {len(chapters)} chapters in both Chinese and English sections.")
 
 
 if __name__ == "__main__":
