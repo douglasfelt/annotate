@@ -169,7 +169,15 @@ aside.popup-entry {
 }
 .note-head-zh {
     font-size: 1.25em;
-    font-weight: bold;
+    font-weight: normal;
+}
+.zh-span-hl {
+    text-decoration: underline;
+    text-underline-offset: 0.16em;
+}
+.zh-span-sep {
+    margin-left: 0.1em;
+    margin-left: 0.1ic;
 }
 .note-head-py {
     font-style: italic;
@@ -433,6 +441,50 @@ def note_fits_span(note: dict, span_start: int, span_end: int) -> bool:
         return False
     return all(span_start <= cs[0] and cs[1] <= span_end for cs in char_spans)
 
+def highlight_zh_spans(raw_text: str, notes: List[dict], offset: int = 0) -> str:
+    """Renders raw_text with normalize_zh_width + HTML escaping, wrapping notes' char_spans in .zh-span-hl.
+
+    Adjacent runs belonging to disjoint notes are split into separate spans with .zh-span-sep so
+    underlines do not visually merge across distinct adjacent terms.
+    """
+    n = len(raw_text)
+    if n == 0:
+        return ""
+
+    note_at: List[set[int]] = [set() for _ in range(n)]
+    has_any = False
+    for ni, note in enumerate(notes):
+        for cs in note.get("char_spans") or []:
+            s = max(0, cs[0] - offset)
+            e = min(n, cs[1] - offset)
+            for pos in range(s, e):
+                note_at[pos].add(ni)
+                has_any = True
+
+    if not has_any:
+        return html.escape(normalize_zh_width(raw_text))
+
+    parts: List[str] = []
+    pos = 0
+    while pos < n:
+        if not note_at[pos]:
+            end = pos + 1
+            while end < n and not note_at[end]:
+                end += 1
+            parts.append(html.escape(normalize_zh_width(raw_text[pos:end])))
+            pos = end
+        else:
+            sep = pos > 0 and bool(note_at[pos - 1])
+            end = pos + 1
+            while end < n and note_at[end] and not note_at[end - 1].isdisjoint(note_at[end]):
+                end += 1
+            cls = "zh-span-hl zh-span-sep" if sep else "zh-span-hl"
+            parts.append(
+                f'<span class="{cls}">{html.escape(normalize_zh_width(raw_text[pos:end]))}</span>'
+            )
+            pos = end
+    return "".join(parts)
+
 def build_chinese_chapter_html(chapter_num: int, title: str, records: List[dict]) -> tuple[str, list[str]]:
     """
     Chinese-only chapter:
@@ -485,12 +537,16 @@ def build_chinese_chapter_html(chapter_num: int, title: str, records: List[dict]
                             note_id_to_backlink[i] = ref_id
 
                 phrase_notes_html = format_notes_list_zh(phrase_notes)
+                phrase_head_zh = highlight_zh_spans(
+                    sent["chinese"][p_start:p_end], phrase_notes, offset=p_start
+                )
 
                 para_tokens.append(
                     f'{prefix_html}<a id="{ref_id}" href="popups.xhtml#{note_id}" epub:type="noteref" class="zh-phrase">{zh}</a>{suffix_html}'
                 )
                 hidden_popups.append(
                     f'<aside id="{note_id}" epub:type="footnote" class="popup-entry">'
+                    f'<div><span class="note-head-zh">{phrase_head_zh}</span></div>'
                     f'<div><span class="note-head-py en-note" lang="en">({py})</span></div>'
                     f"{phrase_notes_html}"
                     f"</aside>"
@@ -516,7 +572,7 @@ def build_chinese_chapter_html(chapter_num: int, title: str, records: List[dict]
                     f'class="zh-sent-ref" style="width: {grid_cells}ic;">[{sent_counter}]</a>'
                 )
 
-                zh_sent = html.escape(normalize_zh_width(sent["chinese"]))
+                zh_sent = highlight_zh_spans(sent["chinese"], sentence_notes, offset=0)
                 sent_py = html.escape(reconstruct_sentence_pinyin(aligned, trailing))
                 sent_notes_html = format_notes_list_zh(sentence_notes)
 
