@@ -146,7 +146,8 @@ nav a:visited {
     border-bottom: none !important;
     color: inherit;
 }
-nav > ol > li > span {
+nav > ol > li > span,
+nav > ol > li > a {
     font-weight: bold;
     font-size: 1.2em;
     display: block;
@@ -221,6 +222,12 @@ aside.popup-entry ul {
         padding-left: 0;
         animation: target-highlight 4s ease-out;
     }
+}
+h2.notes-heading:target {
+    font-weight: bold;
+    border-left: none;
+    padding-left: 0;
+    animation: none;
 }
 ul.en-note > li {
     margin-top: 0.8em;
@@ -641,7 +648,7 @@ def build_chinese_chapter_html(chapter_num: int, title: str, records: List[dict]
 
     if visible_endnotes:
         body_parts.append('<section epub:type="endnotes" class="endnotes-section">')
-        body_parts.append('<h2 class="notes-heading">Notes</h2>')
+        body_parts.append(f'<h2 id="zh-notes-c{chapter_num}" class="notes-heading">Notes</h2>')
         body_parts.append('<ul lang="en" class="en-note">')
         body_parts.extend(visible_endnotes)
         body_parts.append('</ul>')
@@ -897,7 +904,7 @@ def build_english_chapter_html(chapter_num: int, title: str, records: List[dict]
 
     if visible_endnotes:
         body_parts.append('<section epub:type="endnotes" class="endnotes-section">')
-        body_parts.append('<h2 class="notes-heading">Cultural &amp; Historical Notes</h2>')
+        body_parts.append(f'<h2 id="en-notes-c{chapter_num}" class="notes-heading">Cultural &amp; Historical Notes</h2>')
         body_parts.append('<ul lang="en" class="en-note">')
         body_parts.extend(visible_endnotes)
         body_parts.append('</ul>')
@@ -951,6 +958,8 @@ def main():
     all_popups = []
     zh_epub_chapters = []
     en_epub_chapters = []
+    zh_toc_entries = []
+    en_toc_entries = []
 
     title_item = epub.EpubHtml(
         title="Title Page",
@@ -975,6 +984,12 @@ def main():
         zh_item.content = zh_html.encode("utf-8")
         book.add_item(zh_item)
         zh_epub_chapters.append(zh_item)
+        if f'id="zh-notes-c{idx}"' in zh_html:
+            zh_toc_entries.append(
+                (zh_item, (epub.Link(f"{zh_item.file_name}#zh-notes-c{idx}", "Notes", f"zh-notes-c{idx}"),))
+            )
+        else:
+            zh_toc_entries.append(zh_item)
 
         # 2. Build English Reading Chapter
         en_item = epub.EpubHtml(
@@ -988,6 +1003,12 @@ def main():
         en_item.content = en_html.encode("utf-8")
         book.add_item(en_item)
         en_epub_chapters.append(en_item)
+        if f'id="en-notes-c{idx}"' in en_html:
+            en_toc_entries.append(
+                (en_item, (epub.Link(f"{en_item.file_name}#en-notes-c{idx}", "Cultural & Historical Notes", f"en-notes-c{idx}"),))
+            )
+        else:
+            en_toc_entries.append(en_item)
 
     # 3. Create auxiliary popups file
     popups_item = epub.EpubHtml(
@@ -999,10 +1020,12 @@ def main():
     popups_item.content = ('<div class="epub-popups">\n' + '\n'.join(all_popups) + '\n</div>').encode("utf-8")
     book.add_item(popups_item)
 
-    # Hierarchical TOC: Top-level Chinese section + English section, each listing all chapters
+    # Hierarchical TOC: Top-level Chinese section + English section, each listing chapters with nested endnotes
+    zh_section = epub.Section("原文 (Source Text)", href=zh_epub_chapters[0].file_name if zh_epub_chapters else "")
+    en_section = epub.Section("English Translation", href=en_epub_chapters[0].file_name if en_epub_chapters else "")
     book.toc = (
-        (epub.Section("原文 (Source Text)"), tuple(zh_epub_chapters)),
-        (epub.Section("English Translation"), tuple(en_epub_chapters)),
+        (zh_section, tuple(zh_toc_entries)),
+        (en_section, tuple(en_toc_entries)),
     )
     book.add_item(epub.EpubNcx())
 
