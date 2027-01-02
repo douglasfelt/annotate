@@ -44,11 +44,12 @@ class PhraseChunk(BaseModel):
     chinese: str = Field(
         description=(
             "Clause or phrase segment split at natural break punctuation (such as ，；：。！？), "
-            "with trailing comma/semicolon/colon/full-stop punctuation (，、；：。) omitted, while keeping ？, ！, quotation marks, brackets, and parentheses."
+            "with both leading and trailing comma/semicolon/colon/full-stop punctuation (，、；：。) omitted, "
+            "while keeping ？, ！, quotation marks, brackets, and parentheses."
         )
     )
     pinyin: str = Field(
-        description="Hanyu Pinyin with tone marks and natural word spacing for this phrase, with no trailing comma, semicolon, colon, or period."
+        description="Hanyu Pinyin with tone marks and natural word spacing for this phrase, with no leading or trailing comma, semicolon, colon, or period."
     )
 
 
@@ -94,7 +95,7 @@ class SentenceAnnotation(BaseModel):
     phrases: List[PhraseChunk] = Field(
         description=(
             "This single sentence broken into shorter clause/phrase chunks (split on internal break punctuation like ，；：, "
-            "keeping 、 intact unless a list is very long) with matching pinyin. Omit trailing break punctuation (，、；：。) "
+            "keeping 、 intact unless a list is very long) with matching pinyin. Omit both leading and trailing break punctuation (，、；：。) "
             "from both 'chinese' and 'pinyin' in each chunk, while keeping ？, ！, quotation marks, brackets, and parentheses."
         )
     )
@@ -116,7 +117,7 @@ SYSTEM_PROMPT = """You are an expert translator, sinologist, and annotator of Qi
 You will be given the full current paragraph for context, followed by an indexed list of pre-split sentences `[0]` .. `[N-1]` to annotate.
 For EACH indexed sentence `[i]`:
 1. Return one `SentenceAnnotation` with matching `sentence_index` and exact verbatim `chinese` (never drop, add, or alter any character or punctuation). Return ALL `N` sentences in order `0 .. N-1`.
-2. Split that sentence into shorter clause-level phrase chunks at break punctuation (`，；：。！？`—keep `、` unsplit unless an enumerated list would make a chunk longer than ~15 characters) so long classical sentences are easy to follow. Omit trailing comma/semicolon/colon/full-stop punctuation (`，、；：。`) from the end of each `PhraseChunk.chinese` (including immediately before a trailing closing quote `」』`) and omit the corresponding trailing `, ; : .` from `PhraseChunk.pinyin`. Keep `？`/`！`, all quotation marks (`「」『』`), book-title brackets (`《》`), and parentheses (`（）`) in `PhraseChunk.chinese` where they occur, and preserve all other characters verbatim.
+2. Split that sentence into shorter clause-level phrase chunks at break punctuation (`，；：。！？`—keep `、` unsplit unless an enumerated list would make a chunk longer than ~15 characters) so long classical sentences are easy to follow. Omit any leading or trailing comma/semicolon/colon/full-stop punctuation (`，、；：。`) from each `PhraseChunk.chinese` (never leave `：` or `，` at the start of the next phrase or before a trailing closing quote `」』`) and omit the corresponding leading or trailing `, ; : .` from `PhraseChunk.pinyin`. Keep opening quotation marks (`「『`) attached to the quoted phrase they introduce (e.g. `乃笑睨芸曰` + `「頃我索粥`, not `：「頃我索粥` and not `乃笑睨芸曰：「` + `頃我索粥`), keep `？`/`！`, quotation marks (`「」『』`), book-title brackets (`《》`), and parentheses (`（）`) in `PhraseChunk.chinese`, and preserve all other characters verbatim.
 3. Provide a fluent, faithful English translation of that sentence that flows naturally with surrounding sentences in the paragraph.
    - NARRATIVE VOICE & PRONOUN CONSISTENCY: This work is an autobiographical first-person memoir narrated by Shen Fu (余 / 吾 = "I"). Pre-modern Chinese frequently omits subjects and pronouns across long stretches of text. Whenever a verb lacks an explicit subject and refers to the narrator (Shen Fu) or the narrator and his wife Yun (芸) together, consistently supply first-person pronouns ("I", "me", "my", "we", "us", "our"). NEVER drift into third-person ("he", "she", "they", "them") for actions performed by Shen Fu or the couple together unless the text explicitly shifts to describing third parties alone.
    - QUOTATIONS: Every input sentence is already quote-balanced. Ensure English curly double quotes (“ ”) are balanced within each sentence, and render inner 『...』 quotes using curly single quotes (‘...’).
@@ -500,14 +501,21 @@ def format_glossary(glossary: List[dict]) -> str:
 
 BREAK_PUNCT_ZH = "，、；：。"
 BREAK_PUNCT_PY = ",;:.，、；：。"
+LEADING_BREAK_ZH_RE = re.compile(r"^([「『“‘]*)[，、；：。]+")
+LEADING_BREAK_PY_RE = re.compile(r"^([“‘]*)\s*(?:[,;:，、；：。]|(?<!\.)\.(?!\.))+\s*")
 TRAILING_BREAK_ZH_RE = re.compile(r"[，、；：。]+([」』”’]*)$")
-TRAILING_BREAK_PY_RE = re.compile(r"[,;:.，、；：。]+([”’]*)$")
+TRAILING_BREAK_PY_RE = re.compile(r"\s*(?:[,;:，、；：。]|(?<!\.)\.(?!\.))+\s*([”’]*)$")
 
 def strip_phrase_break_punct(sent: SentenceAnnotation) -> None:
-    """Strips stray trailing break punctuation (before optional closing quotes) from phrases and pinyin."""
+    """Strips stray leading and trailing break punctuation (outside/adjacent to quotes) from phrases and pinyin."""
     for ph in sent.phrases:
-        ph.chinese = TRAILING_BREAK_ZH_RE.sub(r"\1", ph.chinese).strip()
-        ph.pinyin = TRAILING_BREAK_PY_RE.sub(r"\1", ph.pinyin.strip()).strip()
+        zh = LEADING_BREAK_ZH_RE.sub(r"\1", ph.chinese.strip())
+        zh = TRAILING_BREAK_ZH_RE.sub(r"\1", zh).strip()
+        ph.chinese = zh
+
+        py = LEADING_BREAK_PY_RE.sub(r"\1", ph.pinyin.strip())
+        py = TRAILING_BREAK_PY_RE.sub(r"\1", py).strip()
+        ph.pinyin = py
 
 def resolve_note_spans(note: NoteItem, sentence_zh: str) -> tuple[List[tuple[int, int]], List[str]]:
     """Resolves NoteItem.source_spans + 0-based occurrence into [(start, end), ...] in sentence_zh."""
@@ -578,8 +586,8 @@ def validate_annotation(
                 f"Sentence [{i}] 'chinese' was altered (expected {expected_zh!r}, got {sent.chinese!r})."
             )
 
-        if not sent.phrases or any(not ph.chinese.strip() for ph in sent.phrases):
-            errors.append(f"Sentence [{i}] has empty 'phrases'.")
+        if not sent.phrases or any(not ph.chinese.strip() or not ph.pinyin.strip() for ph in sent.phrases):
+            errors.append(f"Sentence [{i}] has empty 'phrases' or empty phrase 'pinyin'.")
         else:
             joined_no_break = "".join(ph.chinese for ph in sent.phrases).translate(break_table)
             expected_no_break = expected_zh.translate(break_table)
