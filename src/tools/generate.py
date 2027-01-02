@@ -65,14 +65,18 @@ class NoteItem(BaseModel):
     note: str = Field(description="Detailed explanation for a Western reader.")
 
 class SentenceAnnotation(BaseModel):
-    chinese: str = Field(description="Complete original Chinese sentence.")
+    sentence_index: int = Field(description="0-based index matching the input sentence [N].")
+    chinese: str = Field(description="Exact original Chinese sentence [N], copied verbatim without modification.")
     phrases: List[PhraseChunk] = Field(
-        description="The sentence broken into shorter clause/phrase chunks (split on punctuation like ，、；：) with matching pinyin for easier reading."
+        description=(
+            "This single sentence broken into shorter clause/phrase chunks (split on internal punctuation like ，、；：) "
+            "with matching pinyin. Concatenating all phrase 'chinese' fields must equal the sentence verbatim."
+        )
     )
-    english: str = Field(description="Natural, literary English translation of the complete sentence.")
+    english: str = Field(description="Natural, literary English translation of this specific sentence.")
     notes: List[NoteItem] = Field(
         default_factory=list,
-        description="Thorough notes for Western readers on classical grammar, archaic word senses, idioms, and Qing cultural context."
+        description="Thorough notes for Western readers explaining ONLY terms, grammar, or cultural context in this specific sentence."
     )
 
 class ParagraphAnnotation(BaseModel):
@@ -81,12 +85,14 @@ class ParagraphAnnotation(BaseModel):
 # --- System Prompt ---
 SYSTEM_PROMPT = """You are an expert translator, sinologist, and annotator of Qing-dynasty semi-classical Chinese (wenyan mixed with vernacular), specializing in Shen Fu's 'Six Records of a Floating Life' (浮生六記).
 
-For each paragraph provided:
-1. Break the paragraph into complete sentences (ending at 。！？).
-2. Split each sentence into shorter clause-level phrase chunks at internal punctuation (such as ，、；：) so long classical sentences are easy to follow. IMPORTANT: Preserve all original Chinese punctuation (commas, periods, quotation marks, etc.) attached to the end of the phrase chunk where it occurs—never strip punctuation.
-3. Provide a fluent, faithful English translation of the full sentence.
+You will be given the full current paragraph for context, followed by an indexed list of pre-split sentences `[0]` .. `[N-1]` to annotate.
+For EACH indexed sentence `[i]`:
+1. Return one `SentenceAnnotation` with matching `sentence_index` and exact verbatim `chinese` (never drop, add, or alter any character or punctuation). Return ALL `N` sentences in order `0 .. N-1`.
+2. Split that sentence into shorter clause-level phrase chunks at internal punctuation (such as ，、；：) so long classical sentences are easy to follow. IMPORTANT: Preserve all original Chinese punctuation (commas, periods, quotation marks, parentheses, etc.) attached to the phrase chunk where it occurs—never strip punctuation. Concatenating all `phrases[k].chinese` MUST reproduce `chinese` verbatim.
+3. Provide a fluent, faithful English translation of that sentence that flows naturally with surrounding sentences in the paragraph.
    - NARRATIVE VOICE & PRONOUN CONSISTENCY: This work is an autobiographical first-person memoir narrated by Shen Fu (余 / 吾 = "I"). Pre-modern Chinese frequently omits subjects and pronouns across long stretches of text. Whenever a verb lacks an explicit subject and refers to the narrator (Shen Fu) or the narrator and his wife Yun (芸) together, consistently supply first-person pronouns ("I", "me", "my", "we", "us", "our"). NEVER drift into third-person ("he", "she", "they", "them") for actions performed by Shen Fu or the couple together unless the text explicitly shifts to describing third parties alone.
-4. Provide thorough, informative notes for Western readers, classifying each note into exactly one of three categories:
+   - QUOTATIONS: Every input sentence is already quote-balanced. Ensure English curly double quotes (“ ”) are balanced within each sentence, and render inner 『...』 quotes using curly single quotes (‘...’).
+4. Provide thorough, informative notes for Western readers for terms/constructions occurring IN THAT SENTENCE ONLY, classifying each note into exactly one of three categories:
    - "grammar": Classical pronouns on first appearance (e.g., 余 yú for 'I', 吾 wú, 君 jūn, 汝 rǔ), classical particles and function words (e.g., 之 zhī, 者 zhě, 也 yě, 矣 yǐ, 焉 yān, 哉 zāi, 而 ér, 以 yǐ, 其 qí), and classical syntactic patterns, explaining how they differ from modern Mandarin.
    - "vocabulary": Individual characters or words used in an older classical sense that differs from modern Mandarin, as well as four-character idioms (chengyu) and figurative expressions.
    - "cultural": Qing-dynasty social customs, historical context, Suzhou/regional geography, architecture/gardens, clothing, extended family relationships, and classical literary allusions.  Identify the author and dynasty of all referenced works.
@@ -98,7 +104,7 @@ For each paragraph provided:
 
 STYLE CONVENTIONS FOR ENGLISH TRANSLATIONS & NOTES:
 - Pinyin orthography: Use standard Hanyu Pinyin with tone marks in pinyin fields and notes. Join syllables within multi-syllable words (e.g., "Yǐwèi", "Qiánlóng", "Sūzhōu") and capitalize proper nouns, personal names, place names, reign eras, and cyclical year names (e.g., "Yǐwèi year of the Qiánlóng reign").
-- Quotation marks & literary titles: Always use typographic curly double quotes (“ ”) and curly single quotes/apostrophes (‘ ’)—never straight ASCII quotes (" or '). Format titles of books, poems, and plays in Title Case enclosed in curly double quotes (e.g., “Song of the Pipa” or “Romance of the Western Chamber”) rather than raw Chinese book-title brackets 《》 inside English prose.
+- Quotation marks & literary titles: Always use typographic curly double quotes (“ ”) and curly single quotes/apostrophes (‘ ’)—never straight ASCII quotes (" or '). Format titles of books, poems, and plays in Title Case enclosed in curly double quotes (e.g., “Song of the Pipa” or “Romance of the Western Chamber”)—or curly single quotes (‘...’) when nested inside an open double-quoted speech—rather than raw Chinese book-title brackets 《》 inside English prose.
 - Chapter and volume headings: Do NOT enclose translated chapter, volume, or section headings (or their subtitles) in quotation marks unless quotes appear in the Chinese source text, and omit trailing periods. For headings structured as 第X卷 … (e.g., 第一卷 閨房記樂), omit translating 卷 (“Volume”/“Book”) and format them consistently in Title Case using just the English ordinal/number word followed by a colon (e.g., One: The Joys of the Inner Chambers).
 
 CRITICAL RULE ON REPETITION:
@@ -150,12 +156,170 @@ Is Project Gutenberg source: {'Yes — set source_note to "Sourced from the Proj
     return {"type": "metadata", **meta.model_dump()}
 
 TERMINAL_PUNCT = ("。", "！", "？", "」", "』", "…")
+SENTENCE_END_PUNCT = ("。", "！", "？")
+TRAILING_CLOSERS = ("」", "』", "”", "’", "）", ")", "〉", "》")
+
+# Source-specific text patches applied after Gutenberg unwrap/merge and before sentence splitting.
+# Keyed by EPUB filename so additional texts can each carry their own verified patches.
+SOURCE_PATCHES: dict[str, list[dict[str, str]]] = {
+    "fusheng_liuji.epub": [
+        {
+            "find": "於腰間折而縫之，外加馬褂。芸曰：「腳下將奈何？」",
+            "replace": "於腰間折而縫之，外加馬褂。」芸曰：「腳下將奈何？」",
+            "comment": (
+                "Gutenberg omitted the closing quotation mark 」 (and an intervening speaker transition in standard editions) "
+                "after 「惜妾非男子...外加馬褂。, leaving the quote unclosed before 芸曰：「腳下將奈何？」."
+            ),
+        },
+        {
+            "find": "更誰吹玉笛，落江城五月梅花。",
+            "replace": "更誰吹玉笛，落江城五月梅花。」",
+            "comment": (
+                "Gutenberg omitted the closing quotation mark 」 at the end of the Yellow Crane Tower couplet "
+                "in 楹對有云：「何時黃鶴重來...落江城五月梅花。"
+            ),
+        },
+        {
+            "find": "余年─十三，隨母歸寧",
+            "replace": "余年一十三，隨母歸寧",
+            "comment": "OCR/encoding artifact: box-drawing dash ─ (U+2500) for numeral 一 in 一十三 (age thirteen).",
+        },
+        {
+            "find": "仰見─飛雲過天，變態萬狀。",
+            "replace": "仰見一飛雲過天，變態萬狀。",
+            "comment": "OCR/encoding artifact: box-drawing dash ─ (U+2500) for numeral 一 in 一飛雲過天.",
+        },
+        {
+            "find": "然後起枝。─枝一節，七枝到頂",
+            "replace": "然後起枝。一枝一節，七枝到頂",
+            "comment": "OCR/encoding artifact: box-drawing dash ─ (U+2500) for numeral 一 in 一枝一節.",
+        },
+        {
+            "find": "每屏─扇，用木梢二枝",
+            "replace": "每屏一扇，用木梢二枝",
+            "comment": "OCR/encoding artifact: box-drawing dash ─ (U+2500) for numeral 一 in 一扇.",
+        },
+        {
+            "find": "妾若稍有生機─線，斷不敢驚君聽聞。",
+            "replace": "妾若稍有生機一線，斷不敢驚君聽聞。",
+            "comment": "OCR/encoding artifact: box-drawing dash ─ (U+2500) for numeral 一 in 一線.",
+        },
+        {
+            "find": "洞口僅容─指，涓涓流水而已",
+            "replace": "洞口僅容一指，涓涓流水而已",
+            "comment": "OCR/encoding artifact: box-drawing dash ─ (U+2500) for numeral 一 in 一指.",
+        },
+        {
+            "find": "就花下飲清茗─甌，即乘山輿",
+            "replace": "就花下飲清茗一甌，即乘山輿",
+            "comment": "OCR/encoding artifact: box-drawing dash ─ (U+2500) for numeral 一 in 一甌.",
+        },
+        {
+            "find": "恐白字連篇耳(吳音呼別字為白字)。",
+            "replace": "恐白字連篇耳（吳音呼別字為白字）。",
+            "comment": "Normalize ASCII parentheses in editorial note to full-width （） matching the rest of the EPUB.",
+        },
+    ],
+}
+
+def patch_source(paragraphs: List[str], source_name: str) -> List[str]:
+    """Applies verified, documented source patches for a given EPUB filename."""
+    patches = SOURCE_PATCHES.get(source_name)
+    if not patches:
+        return paragraphs
+
+    patched = list(paragraphs)
+    for patch in patches:
+        target = patch["find"]
+        replacement = patch["replace"]
+        match_indices = [i for i, p in enumerate(patched) if target in p]
+        if len(match_indices) != 1:
+            raise ValueError(
+                f"Source patch for {source_name!r} expected 1 match for {target!r}, found {len(match_indices)}."
+            )
+        idx = match_indices[0]
+        if patched[idx].count(target) != 1:
+            raise ValueError(
+                f"Source patch for {source_name!r} matched multiple times within paragraph {idx}: {target!r}"
+            )
+        patched[idx] = patched[idx].replace(target, replacement, 1)
+    return patched
+
+def split_sentences(text: str) -> List[str]:
+    """Deterministically splits a Chinese paragraph into sentences, keeping 「...」/『...』 quotes and （...） parens intact."""
+    if is_chapter_heading(text):
+        return [text]
+
+    sentences: List[str] = []
+    buf: List[str] = []
+    paren_depth = 0
+    quote_depth = 0
+    i = 0
+    n = len(text)
+
+    while i < n:
+        ch = text[i]
+        buf.append(ch)
+        if ch in ("（", "(", "〈"):
+            paren_depth += 1
+        elif ch in ("）", ")", "〉"):
+            if paren_depth > 0:
+                paren_depth -= 1
+            # Standalone parenthetical sentence, e.g. （豈意竟成讖語！） or （寮者，船頂之樓。）
+            if (
+                paren_depth == 0
+                and quote_depth == 0
+                and buf[0] in ("（", "(")
+                and len(buf) >= 3
+                and buf[-2] in SENTENCE_END_PUNCT
+                and (i + 1 >= n or text[i + 1] not in ("，", "、", "；", "："))
+            ):
+                sentences.append("".join(buf))
+                buf = []
+        elif ch in ("「", "『"):
+            quote_depth += 1
+        elif ch in ("」", "』"):
+            if quote_depth > 0:
+                quote_depth -= 1
+        elif ch in SENTENCE_END_PUNCT and paren_depth == 0:
+            # Look ahead past consecutive terminal punct and trailing closers
+            j = i + 1
+            while j < n and text[j] in SENTENCE_END_PUNCT:
+                j += 1
+            qd_after = quote_depth
+            pd_after = paren_depth
+            k = j
+            while k < n and text[k] in TRAILING_CLOSERS:
+                if text[k] in ("」", "』") and qd_after > 0:
+                    qd_after -= 1
+                elif text[k] in ("）", ")", "〉") and pd_after > 0:
+                    pd_after -= 1
+                k += 1
+            next_ch = text[k] if k < n else ""
+            # Keep mid-sentence quoted expressions like 對曰：「？」者，「何」也。 together
+            suppress = (k > j and next_ch in ("者", "，", "、", "；", "："))
+            if qd_after == 0 and pd_after == 0 and not suppress:
+                while i + 1 < k:
+                    i += 1
+                    ch2 = text[i]
+                    buf.append(ch2)
+                    if ch2 in ("」", "』") and quote_depth > 0:
+                        quote_depth -= 1
+                    elif ch2 in ("）", ")", "〉") and paren_depth > 0:
+                        paren_depth -= 1
+                sentences.append("".join(buf))
+                buf = []
+        i += 1
+
+    if buf:
+        sentences.append("".join(buf))
+    return sentences
 
 def split_long_paragraph(text: str, max_chars: int = 900) -> List[str]:
     """Fallback splitter only if a single real paragraph still exceeds max_chars."""
     if len(text) <= max_chars:
         return [text]
-    sentences = re.findall(r"[^。！？]+[。！？]+[」』”’]*|[^。！？]+$", text)
+    sentences = split_sentences(text)
     chunks = []
     current = ""
     for sent in sentences:
@@ -246,6 +410,8 @@ def extract_chinese_paragraphs(epub_path: Path) -> List[str]:
     if buffer:
         merged.append(buffer)
 
+    merged = patch_source(merged, epub_path.name)
+
     # Safety cap in case any single real paragraph is unusually long
     final_paragraphs = []
     for block in merged:
@@ -256,13 +422,14 @@ def extract_chinese_paragraphs(epub_path: Path) -> List[str]:
 
     return final_paragraphs
 
-def load_state() -> tuple[int, bool, List[dict]]:
-    """Returns (completed_paragraph_count, has_metadata, glossary)."""
+def load_state(output_jsonl: Path, glossary_json: Path) -> tuple[int, bool, List[dict], set[int]]:
+    """Returns (completed_paragraph_count, has_metadata, glossary, completed_indices)."""
     completed_count = 0
     has_metadata = False
+    completed_indices: set[int] = set()
 
-    if OUTPUT_JSONL.exists():
-        with open(OUTPUT_JSONL, "r", encoding="utf-8") as f:
+    if output_jsonl.exists():
+        with open(output_jsonl, "r", encoding="utf-8") as f:
             for line in f:
                 if not line.strip():
                     continue
@@ -271,13 +438,15 @@ def load_state() -> tuple[int, bool, List[dict]]:
                     has_metadata = True
                 else:
                     completed_count += 1
+                    if "paragraph_index" in rec:
+                        completed_indices.add(rec["paragraph_index"])
 
     glossary = []
-    if GLOSSARY_JSON.exists():
-        with open(GLOSSARY_JSON, "r", encoding="utf-8") as f:
+    if glossary_json.exists():
+        with open(glossary_json, "r", encoding="utf-8") as f:
             glossary = json.load(f)
 
-    return completed_count, has_metadata, glossary
+    return completed_count, has_metadata, glossary, completed_indices
 
 def format_glossary(glossary: List[dict]) -> str:
     """Formats the running glossary in append-only order to maximize OpenAI prompt caching."""
@@ -288,19 +457,85 @@ def format_glossary(glossary: List[dict]) -> str:
         for entry in glossary
     )
 
+def validate_annotation(
+    result: ParagraphAnnotation,
+    input_sentences: List[str],
+) -> List[str]:
+    """Validates 1-to-1 sentence alignment, round-trip preservation, and balanced English curly quotes."""
+    errors: List[str] = []
+
+    if len(result.sentences) != len(input_sentences):
+        errors.append(
+            f"Expected {len(input_sentences)} sentences, got {len(result.sentences)}."
+        )
+        return errors
+
+    indices = [s.sentence_index for s in result.sentences]
+    expected_indices = list(range(len(input_sentences)))
+    if indices != expected_indices:
+        errors.append(
+            f"sentence_index list {indices} does not match expected {expected_indices}."
+        )
+        return errors
+
+    for i, (sent, expected_zh) in enumerate(zip(result.sentences, input_sentences)):
+        if sent.chinese != expected_zh:
+            errors.append(
+                f"Sentence [{i}] 'chinese' was altered (expected {expected_zh!r}, got {sent.chinese!r})."
+            )
+
+        joined_phrases = "".join(ph.chinese for ph in sent.phrases)
+        if joined_phrases != expected_zh:
+            errors.append(
+                f"Sentence [{i}] 'phrases' concatenation does not match input verbatim "
+                f"(expected {expected_zh!r}, got {joined_phrases!r})."
+            )
+
+        if '"' in sent.english:
+            errors.append(
+                f"Sentence [{i}] 'english' contains straight ASCII double quote \"; use curly “ ”."
+            )
+
+        depth = 0
+        for ch in sent.english:
+            if ch == "“":
+                depth += 1
+            elif ch == "”":
+                depth -= 1
+                if depth < 0:
+                    errors.append(
+                        f"Sentence [{i}] has an unmatched closing quote ” in English: {sent.english!r}"
+                    )
+                    break
+        else:
+            if depth != 0:
+                errors.append(
+                    f"Sentence [{i}] has unbalanced curly double quotes “/” in English: {sent.english!r}"
+                )
+
+    return errors
+
 def annotate_paragraph(
     paragraph: str,
     prev_paragraph: str,
     glossary: List[dict],
     reasoning_effort: str,
-) -> ParagraphAnnotation:
-    """Calls gpt-6-luna with Structured Outputs and the running glossary."""
+    max_attempts: int = 4,
+) -> tuple[ParagraphAnnotation, int, int]:
+    """Calls gpt-6-luna with pre-split sentences, validation, and error-feedback retries.
+    Returns (annotation, sentence_count, validation_retry_count)."""
     glossary_block = format_glossary(glossary)
+    input_sentences = split_sentences(paragraph)
 
     heading_note = (
         " (CHAPTER HEADING — omit translating 卷 as Volume/Book and render 第X卷 as 'One:', 'Two:', etc.; do not enclose the translated title or subtitle in quotation marks, and omit any trailing period)"
         if is_chapter_heading(paragraph)
         else ""
+    )
+
+    numbered_sentences = "\n".join(
+        f"[{i}] {s}"
+        for i, s in enumerate(input_sentences)
     )
 
     user_prompt = f"""### ALREADY EXPLAINED TERMS (DO NOT REPEAT SAME MEANING)
@@ -309,19 +544,79 @@ def annotate_paragraph(
 ### PREVIOUS PARAGRAPH (FOR CONTEXT ONLY — DO NOT TRANSLATE)
 {prev_paragraph if prev_paragraph else "[Start of book]"}
 
-### CURRENT PARAGRAPH TO ANNOTATE{heading_note}
-{paragraph}"""
+### CURRENT PARAGRAPH (FULL CONTEXT){heading_note}
+{paragraph}
 
-    response = client.beta.chat.completions.parse(
-        model=MODEL,
-        reasoning_effort=reasoning_effort,
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_prompt},
-        ],
-        response_format=ParagraphAnnotation,
-    )
-    return response.choices[0].message.parsed
+### SENTENCES TO ANNOTATE (RETURN EXACTLY {len(input_sentences)} ITEMS IN ORDER 0..{len(input_sentences) - 1})
+{numbered_sentences}"""
+
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": user_prompt},
+    ]
+
+    validation_retries = 0
+    for attempt in range(max_attempts):
+        try:
+            response = client.beta.chat.completions.parse(
+                model=MODEL,
+                reasoning_effort=reasoning_effort,
+                messages=messages,
+                response_format=ParagraphAnnotation,
+            )
+        except Exception as e:
+            if attempt == max_attempts - 1:
+                raise
+            print(f"\n  Retrying after API error: {e}")
+            time.sleep(2 ** attempt)
+            continue
+
+        msg = response.choices[0].message
+        parsed = msg.parsed
+        if parsed is None:
+            errors = ["Model returned no parsed ParagraphAnnotation (possible refusal)."]
+        else:
+            errors = validate_annotation(parsed, input_sentences)
+
+        if not errors:
+            return parsed, len(input_sentences), validation_retries
+
+        if attempt == max_attempts - 1:
+            raise ValueError(
+                f"Validation failed after {max_attempts} attempts: {'; '.join(errors)}"
+            )
+
+        validation_retries += 1
+        print(f"\n  Validation retry {attempt + 1}/{max_attempts - 1}: {'; '.join(errors)}")
+        raw_content = msg.content or (parsed.model_dump_json() if parsed else "{}")
+        messages.append({"role": "assistant", "content": raw_content})
+        messages.append({
+            "role": "user",
+            "content": (
+                "Your previous JSON response failed validation. Fix ONLY these errors and return the complete corrected ParagraphAnnotation JSON:\n- "
+                + "\n- ".join(errors)
+            ),
+        })
+
+    raise RuntimeError("Unreachable")
+
+def parse_indices(spec: str, total_paragraphs: int) -> List[int]:
+    """Parses a comma-separated list of 0-based paragraph indices (preserving order, deduplicated)."""
+    indices: List[int] = []
+    seen: set[int] = set()
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        val = int(part)
+        if val < 0 or val >= total_paragraphs:
+            raise ValueError(
+                f"Index {val} out of range (must be 0..{total_paragraphs - 1})."
+            )
+        if val not in seen:
+            seen.add(val)
+            indices.append(val)
+    return indices
 
 def main():
     parser = argparse.ArgumentParser(
@@ -344,52 +639,87 @@ def main():
         action="store_true",
         help="Generate only the book metadata JSON record and print it (or prepend if missing).",
     )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=OUTPUT_JSONL,
+        help=f"Output JSONL path (default: {OUTPUT_JSONL}).",
+    )
+    parser.add_argument(
+        "--glossary",
+        type=Path,
+        default=GLOSSARY_JSON,
+        help=f"Glossary cache JSON path (default: {GLOSSARY_JSON}).",
+    )
+    parser.add_argument(
+        "--indices",
+        type=str,
+        default=None,
+        help="Comma-separated 0-based paragraph indices to annotate (e.g., --indices 1,8,16).",
+    )
     args = parser.parse_args()
 
     if not EPUB_PATH.exists():
         raise FileNotFoundError(f"EPUB not found at {EPUB_PATH}. Update EPUB_PATH in generate.py.")
 
+    output_jsonl = args.output
+    glossary_json = args.glossary
+    output_jsonl.parent.mkdir(parents=True, exist_ok=True)
+    glossary_json.parent.mkdir(parents=True, exist_ok=True)
+
     paragraphs = extract_chinese_paragraphs(EPUB_PATH)
     print(f"Extracted {len(paragraphs)} Chinese paragraphs from {EPUB_PATH.name}.")
 
-    start_idx, has_metadata, glossary = load_state()
+    start_idx, has_metadata, glossary, completed_indices = load_state(output_jsonl, glossary_json)
 
     if args.metadata_only:
         meta_record = generate_book_metadata(EPUB_PATH, args.reasoning)
         print(json.dumps(meta_record, ensure_ascii=False))
-        if OUTPUT_JSONL.exists() and not has_metadata:
-            existing = OUTPUT_JSONL.read_text(encoding="utf-8")
-            OUTPUT_JSONL.write_text(
+        if output_jsonl.exists() and not has_metadata:
+            existing = output_jsonl.read_text(encoding="utf-8")
+            output_jsonl.write_text(
                 json.dumps(meta_record, ensure_ascii=False) + "\n" + existing,
                 encoding="utf-8",
             )
-            print(f"Prepended metadata record to {OUTPUT_JSONL.name}.")
-        elif not OUTPUT_JSONL.exists():
-            OUTPUT_JSONL.write_text(
+            print(f"Prepended metadata record to {output_jsonl.name}.")
+        elif not output_jsonl.exists():
+            output_jsonl.write_text(
                 json.dumps(meta_record, ensure_ascii=False) + "\n",
                 encoding="utf-8",
             )
-            print(f"Wrote metadata record to new {OUTPUT_JSONL.name}.")
+            print(f"Wrote metadata record to new {output_jsonl.name}.")
         return
 
     if not has_metadata:
         meta_record = generate_book_metadata(EPUB_PATH, args.reasoning)
-        with open(OUTPUT_JSONL, "a", encoding="utf-8") as f:
+        with open(output_jsonl, "a", encoding="utf-8") as f:
             f.write(json.dumps(meta_record, ensure_ascii=False) + "\n")
         print(f"Saved metadata: {meta_record['title_zh']} / {meta_record['title_en']}")
 
     seen_keys = {(g["term"], g["pinyin"], g["meaning"]) for g in glossary}
 
-    if start_idx > 0:
-        print(f"Resuming from paragraph {start_idx + 1} with {len(glossary)} cached terms...")
+    if args.indices is not None:
+        target_indices = [
+            i for i in parse_indices(args.indices, len(paragraphs))
+            if i not in completed_indices
+        ]
+        if args.limit is not None:
+            target_indices = target_indices[:args.limit]
+    else:
+        if start_idx > 0:
+            print(f"Resuming from paragraph {start_idx + 1} with {len(glossary)} cached terms...")
+        end_idx = len(paragraphs) if args.limit is None else min(len(paragraphs), start_idx + args.limit)
+        target_indices = list(range(start_idx, end_idx))
 
-    end_idx = len(paragraphs) if args.limit is None else min(len(paragraphs), start_idx + args.limit)
-
-    if start_idx >= end_idx:
-        print("Nothing new to process (all paragraphs already annotated or --limit 0).")
+    if not target_indices:
+        print("Nothing new to process (all target paragraphs already annotated or --limit 0).")
         return
 
-    for idx in range(start_idx, end_idx):
+    total_sentences = 0
+    total_retries = 0
+    paragraphs_retried = 0
+
+    for idx in target_indices:
         para = paragraphs[idx]
         prev_para = paragraphs[idx - 1] if idx > 0 else ""
 
@@ -399,15 +729,11 @@ def main():
             flush=True,
         )
 
-        for attempt in range(3):
-            try:
-                result = annotate_paragraph(para, prev_para, glossary, args.reasoning)
-                break
-            except Exception as e:
-                if attempt == 2:
-                    raise
-                print(f"\n  Retrying after error: {e}")
-                time.sleep(2 ** attempt)
+        result, sent_count, retries = annotate_paragraph(para, prev_para, glossary, args.reasoning)
+        total_sentences += sent_count
+        total_retries += retries
+        if retries > 0:
+            paragraphs_retried += 1
 
         new_terms = 0
         for sentence in result.sentences:
@@ -427,15 +753,26 @@ def main():
             "type": record_type,
             "paragraph_index": idx,
             "original_paragraph": para,
-            "annotation": result.model_dump(),
+            "annotation": result.model_dump(
+                exclude={"sentences": {"__all__": {"sentence_index"}}}
+            ),
         }
-        with open(OUTPUT_JSONL, "a", encoding="utf-8") as f:
+        with open(output_jsonl, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-        with open(GLOSSARY_JSON, "w", encoding="utf-8") as f:
+        with open(glossary_json, "w", encoding="utf-8") as f:
             json.dump(glossary, f, ensure_ascii=False, indent=2)
 
-        print(f"Done (+{new_terms} new terms, {len(glossary)} total cached).")
+        retry_note = f", retries={retries}" if retries else ""
+        print(f"Done ({sent_count} sents{retry_note}, +{new_terms} new terms, {len(glossary)} total cached).")
+
+    para_rate = (paragraphs_retried / len(target_indices)) * 100
+    sent_rate = (total_retries / total_sentences) * 100 if total_sentences else 0.0
+    print(
+        f"Summary: {len(target_indices)} paragraphs ({total_sentences} sentences), "
+        f"validation retries={total_retries} across {paragraphs_retried} paragraphs "
+        f"({para_rate:.1f}% of paragraphs, {sent_rate:.1f}% per sentence)."
+    )
 
 if __name__ == "__main__":
     main()
