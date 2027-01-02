@@ -85,10 +85,26 @@ def format_note_cell(n: dict | None) -> str:
     meaning = html.escape(n.get("meaning") or "—")
     body = html.escape(n.get("note", ""))
 
+    en_spans = n.get("english_spans")
+    if en_spans is not None:
+        en_spans_str = "[" + ", ".join(f"'{s}'" for s in en_spans) + "]"
+        en_spans_html = f'<div class="note-meta"><strong>EN Spans:</strong> {html.escape(en_spans_str)}</div>'
+    else:
+        en_spans_html = ""
+
+    zh_spans = n.get("source_spans")
+    if zh_spans is not None:
+        zh_spans_str = "[" + ", ".join(f"'{s}'" for s in zh_spans) + "]"
+        zh_spans_html = f'<div class="note-meta"><strong>ZH Spans:</strong> {html.escape(zh_spans_str)}</div>'
+    else:
+        zh_spans_html = ""
+
     return (
         f'<div><span class="note-term">{term}</span> ({py}) '
         f'<span class="badge badge-{cat}">{cat}</span></div>'
+        f'{zh_spans_html}'
         f'<div class="note-meta"><strong>Anchor:</strong> “{anchor}”</div>'
+        f'{en_spans_html}'
         f'<div class="note-meta"><strong>Gloss:</strong> <em>{meaning}</em></div>'
         f"<div>{body}</div>"
     )
