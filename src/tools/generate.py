@@ -76,8 +76,28 @@ class NoteItem(BaseModel):
     english_anchor: str = Field(
         description=(
             "The exact English word or phrase in this sentence's 'english' translation that corresponds to 'term' "
-            "(or a concise 1–5 word English gloss if the term is a grammatical particle omitted in English)."
+            "(matching exact capitalization in 'english', without trailing comma/period; or a concise 1–5 word English gloss "
+            "if a grammar/vocabulary term is omitted in English)."
         )
+    )
+    english_spans: List[str] = Field(
+        default_factory=list,
+        description=(
+            "Exact verbatim substring(s) from THIS sentence's 'english' text corresponding to 'english_anchor', "
+            "in left-to-right order (case-sensitive). Required (1+ items) for all 'cultural' notes, and whenever "
+            "'english_anchor' appears in 'english'. Use 2+ items when 'english_anchor' spans discontinuous words "
+            "joined by '…' (e.g. ['rode', 'in a sedan chair'] for 'rode … in a sedan chair'). "
+            "If a quoted title in 'english' has trailing punctuation inside the quotes (e.g. “The Western Wing,”), "
+            "set english_spans to the inner text ['The Western Wing'] without the trailing comma. "
+            "Leave empty [] ONLY when a 'grammar' or 'vocabulary' term is omitted in 'english'."
+        ),
+    )
+    english_occurrence: int = Field(
+        default=0,
+        description=(
+            "0-based occurrence index of english_spans[0] in THIS sentence's 'english' "
+            "(0 = first occurrence, 1 = second occurrence, etc.)."
+        ),
     )
     category: Literal["grammar", "vocabulary", "cultural"] = Field(
         description=(
@@ -127,7 +147,8 @@ For EACH indexed sentence `[i]`:
    - "cultural": Qing-dynasty social customs, historical context, Suzhou/regional geography, architecture/gardens, clothing, extended family relationships, and classical literary allusions.  Identify the author and dynasty of all referenced works.
   Also:
     - Always populate `source_spans` with exact verbatim substring(s) from THIS sentence's `chinese` text (in source order) corresponding to `term`, and set `occurrence` to the 0-based occurrence index of `source_spans[0]` in THIS sentence's `chinese` (0 for the first occurrence, 1 for the second, etc.). Never cite words from neighboring sentences.
-    - Always populate `english_anchor` with the exact English phrase from your translation that the note explains, and write the note so it reads smoothly alongside the English text.
+    - Always populate `english_anchor` with the exact English phrase from your translation that the note explains (with exact matching capitalization and no trailing comma/period inside quotes), and write the note so it reads smoothly alongside the English text.
+    - Populate `english_spans` with exact verbatim substring(s) from THIS sentence's `english` text corresponding to `english_anchor` (case-sensitive, in left-to-right order, without trailing comma/period inside quotes) and set `english_occurrence` to the 0-based occurrence index of `english_spans[0]` in `english`. `english_spans` is REQUIRED for every `cultural` note and whenever `english_anchor` appears in `english`; leave `english_spans` empty `[]` ONLY when a `grammar` or `vocabulary` term is omitted in `english`.
     - Avoid comments in the notes about the author's intent in describing things a certain way; focus on the more general use of the term.
     - When explaining traditional dates (e.g. "Guǐwèi year of the Qiánlóng reign") always provide the Western equivalent date/year)
 
@@ -622,6 +643,61 @@ def resolve_note_spans(note: NoteItem, sentence_zh: str) -> tuple[List[tuple[int
 
     return offsets, []
 
+def resolve_english_spans(note: NoteItem, sentence_en: str) -> tuple[List[tuple[int, int]], List[str]]:
+    """Resolves NoteItem.english_spans + 0-based english_occurrence into [(start, end), ...] in sentence_en."""
+    if not note.english_spans:
+        if note.category == "cultural":
+            return [], [
+                f"Cultural note for {note.term!r} (anchor={note.english_anchor!r}) must populate 'english_spans'."
+            ]
+        return [], []
+
+    if any(not sp for sp in note.english_spans):
+        return [], [f"Note for {note.term!r} has an empty string in 'english_spans'."]
+
+    span0 = note.english_spans[0]
+    pat0 = re.escape(span0)
+    if span0[0].isascii() and span0[0].isalnum():
+        pat0 = r"(?<![A-Za-z0-9])" + pat0
+    if span0[-1].isascii() and span0[-1].isalnum():
+        pat0 = pat0 + r"(?![A-Za-z0-9])"
+    starts: List[int] = [m.start() for m in re.finditer(pat0, sentence_en)]
+
+    if not starts:
+        return [], [
+            f"Note for {note.term!r} has english_spans[0]={span0!r} which does not appear verbatim as a whole phrase in {sentence_en!r}."
+        ]
+
+    if note.english_occurrence < 0 or note.english_occurrence >= len(starts):
+        return [], [
+            f"Note for {note.term!r} has english_occurrence={note.english_occurrence}, "
+            f"but {span0!r} occurs {len(starts)} time(s) in {sentence_en!r}."
+        ]
+
+    start0 = starts[note.english_occurrence]
+    cursor = start0 + len(span0)
+    offsets: List[tuple[int, int]] = [(start0, cursor)]
+
+    for idx, sp in enumerate(note.english_spans[1:], start=1):
+        found = sentence_en.find(sp, cursor)
+        if found == -1:
+            return [], [
+                f"Note for {note.term!r} has english_spans[{idx}]={sp!r} not found in order after offset {cursor} in {sentence_en!r}."
+            ]
+        offsets.append((found, found + len(sp)))
+        cursor = found + len(sp)
+
+    anchor_pieces = [p.strip() for p in note.english_anchor.split("…") if p.strip()]
+    norm_anchor = [p.strip("“”‘’\"'") for p in anchor_pieces]
+    norm_spans = [sp.strip("“”‘’\"'") for sp in note.english_spans]
+    if norm_anchor != norm_spans:
+        return [], [
+            f"Note for {note.term!r} has english_anchor={note.english_anchor!r} which does not match "
+            f"english_spans={note.english_spans!r} (check exact capitalization, wording, and trailing punctuation)."
+        ]
+
+    return offsets, []
+
 def validate_annotation(
     result: ParagraphAnnotation,
     input_sentences: List[str],
@@ -687,6 +763,9 @@ def validate_annotation(
         for n in sent.notes:
             _offsets, note_errs = resolve_note_spans(n, expected_zh)
             for err in note_errs:
+                errors.append(f"Sentence [{i}]: {err}")
+            _en_offsets, en_errs = resolve_english_spans(n, sent.english)
+            for err in en_errs:
                 errors.append(f"Sentence [{i}]: {err}")
 
     return errors
@@ -946,7 +1025,7 @@ def main():
                 "sentences": {
                     "__all__": {
                         "sentence_index": True,
-                        "notes": {"__all__": {"occurrence"}},
+                        "notes": {"__all__": {"occurrence", "english_occurrence"}},
                     }
                 }
             }
@@ -955,6 +1034,8 @@ def main():
             for note_obj, note_dict in zip(sent_obj.notes, sent_dict["notes"]):
                 offsets, _errs = resolve_note_spans(note_obj, sent_obj.chinese)
                 note_dict["char_spans"] = [[s, e] for s, e in offsets]
+                en_offsets, _en_errs = resolve_english_spans(note_obj, sent_obj.english)
+                note_dict["english_char_spans"] = [[s, e] for s, e in en_offsets]
 
         record_type = "chapter_title" if is_chapter_heading(para) else "paragraph"
         record = {

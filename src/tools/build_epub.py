@@ -171,13 +171,21 @@ aside.popup-entry {
     font-size: 1.25em;
     font-weight: normal;
 }
-.zh-span-hl {
+.note-head-en {
+    font-size: 1.0em;
+    font-weight: normal;
+    margin-bottom: 0.25em;
+}
+.zh-span-hl, .en-span-hl {
     text-decoration: underline;
     text-underline-offset: 0.16em;
 }
 .zh-span-sep {
     margin-left: 0.1em;
     margin-left: 0.1ic;
+}
+.en-span-sep {
+    margin-left: 0.15em;
 }
 .note-head-py {
     font-style: italic;
@@ -441,20 +449,31 @@ def note_fits_span(note: dict, span_start: int, span_end: int) -> bool:
         return False
     return all(span_start <= cs[0] and cs[1] <= span_end for cs in char_spans)
 
-def highlight_zh_spans(raw_text: str, notes: List[dict], offset: int = 0) -> str:
-    """Renders raw_text with normalize_zh_width + HTML escaping, wrapping notes' char_spans in .zh-span-hl.
+def highlight_spans(
+    raw_text: str,
+    notes: List[dict],
+    span_key: str,
+    hl_class: str,
+    sep_class: str,
+    offset: int = 0,
+    normalize_zh: bool = False,
+) -> str:
+    """Renders raw_text with HTML escaping, wrapping notes' span_key offsets in hl_class.
 
-    Adjacent runs belonging to disjoint notes are split into separate spans with .zh-span-sep so
+    Adjacent runs belonging to disjoint notes are split into separate spans with sep_class so
     underlines do not visually merge across distinct adjacent terms.
     """
     n = len(raw_text)
     if n == 0:
         return ""
 
+    def render(s: str) -> str:
+        return html.escape(normalize_zh_width(s) if normalize_zh else s)
+
     note_at: List[set[int]] = [set() for _ in range(n)]
     has_any = False
     for ni, note in enumerate(notes):
-        for cs in note.get("char_spans") or []:
+        for cs in note.get(span_key) or []:
             s = max(0, cs[0] - offset)
             e = min(n, cs[1] - offset)
             for pos in range(s, e):
@@ -462,7 +481,7 @@ def highlight_zh_spans(raw_text: str, notes: List[dict], offset: int = 0) -> str
                 has_any = True
 
     if not has_any:
-        return html.escape(normalize_zh_width(raw_text))
+        return render(raw_text)
 
     parts: List[str] = []
     pos = 0
@@ -471,19 +490,41 @@ def highlight_zh_spans(raw_text: str, notes: List[dict], offset: int = 0) -> str
             end = pos + 1
             while end < n and not note_at[end]:
                 end += 1
-            parts.append(html.escape(normalize_zh_width(raw_text[pos:end])))
+            parts.append(render(raw_text[pos:end]))
             pos = end
         else:
             sep = pos > 0 and bool(note_at[pos - 1])
             end = pos + 1
             while end < n and note_at[end] and not note_at[end - 1].isdisjoint(note_at[end]):
                 end += 1
-            cls = "zh-span-hl zh-span-sep" if sep else "zh-span-hl"
-            parts.append(
-                f'<span class="{cls}">{html.escape(normalize_zh_width(raw_text[pos:end]))}</span>'
-            )
+            cls = f"{hl_class} {sep_class}" if sep else hl_class
+            parts.append(f'<span class="{cls}">{render(raw_text[pos:end])}</span>')
             pos = end
     return "".join(parts)
+
+def highlight_zh_spans(raw_text: str, notes: List[dict], offset: int = 0) -> str:
+    """Highlights Chinese note spans in raw_text using full-width punctuation normalization."""
+    return highlight_spans(
+        raw_text,
+        notes,
+        span_key="char_spans",
+        hl_class="zh-span-hl",
+        sep_class="zh-span-sep",
+        offset=offset,
+        normalize_zh=True,
+    )
+
+def highlight_en_spans(raw_text: str, notes: List[dict], offset: int = 0) -> str:
+    """Highlights English note spans in raw_text."""
+    return highlight_spans(
+        raw_text,
+        notes,
+        span_key="english_char_spans",
+        hl_class="en-span-hl",
+        sep_class="en-span-sep",
+        offset=offset,
+        normalize_zh=False,
+    )
 
 def build_chinese_chapter_html(chapter_num: int, title: str, records: List[dict]) -> tuple[str, list[str]]:
     """
@@ -609,8 +650,118 @@ def build_chinese_chapter_html(chapter_num: int, title: str, records: List[dict]
     return "\n".join(body_parts), hidden_popups
 
 
+EN_ABBREV_RE = re.compile(r"\b(Mr|Mrs|Ms|Dr|St)\.")
+EN_SENT_SPLIT_RE = re.compile(r"([.!?][”’\"'\)]?)\s+(?=[A-Z“\"‘'(])")
+EN_CLOSING_DELIM = {"“": "”", "‘": "’", "(": ")"}
+
+def split_english_sentences(text: str, semicolon_threshold: int = 180) -> List[tuple[int, int]]:
+    """Splits an English passage into (start, end) character spans at sentence boundaries,
+    and splits sentences longer than semicolon_threshold at internal semicolons.
+    """
+    if not text:
+        return []
+
+    protected = EN_ABBREV_RE.sub(lambda m: f"{m.group(1)}\x00", text)
+    sent_spans: List[tuple[int, int]] = []
+    start = 0
+    for m in EN_SENT_SPLIT_RE.finditer(protected):
+        end = m.end(1)
+        if end > start:
+            sent_spans.append((start, end))
+        start = m.end()
+    if start < len(text):
+        sent_spans.append((start, len(text)))
+
+    final_spans: List[tuple[int, int]] = []
+    for s, e in sent_spans:
+        if e - s > semicolon_threshold and ";" in text[s:e]:
+            sub_start = s
+            for m in re.finditer(r";\s+", text[s:e]):
+                sub_end = s + m.start() + 1
+                if sub_end > sub_start:
+                    final_spans.append((sub_start, sub_end))
+                sub_start = s + m.end()
+            if sub_start < e:
+                final_spans.append((sub_start, e))
+        else:
+            final_spans.append((s, e))
+
+    return final_spans
+
+def _advance_delim_stack(text: str, start: int, end: int, stack: List[str]) -> None:
+    """Tracks open quotes/parentheses across text[start:end], distinguishing apostrophes from closing ’."""
+    n = len(text)
+    for idx in range(start, end):
+        ch = text[idx]
+        if ch in ("“", "("):
+            stack.append(ch)
+        elif ch == "”":
+            for k in range(len(stack) - 1, -1, -1):
+                if stack[k] == "“":
+                    del stack[k]
+                    break
+        elif ch == ")":
+            for k in range(len(stack) - 1, -1, -1):
+                if stack[k] == "(":
+                    del stack[k]
+                    break
+        elif ch == "‘":
+            stack.append("‘")
+        elif ch == "’":
+            next_ch = text[idx + 1] if idx + 1 < n else ""
+            if "‘" in stack and not next_ch.isalpha():
+                for k in range(len(stack) - 1, -1, -1):
+                    if stack[k] == "‘":
+                        del stack[k]
+                        break
+
+def synthesize_en_header_delimiters(en: str, u_start: int, u_end: int) -> tuple[str, str]:
+    """Builds balanced opening/closing quotes/parens and ellipses for a synthesized English unit header."""
+    stack: List[str] = []
+    _advance_delim_stack(en, 0, u_start, stack)
+    open_at_start = list(stack)
+    _advance_delim_stack(en, u_start, u_end, stack)
+    open_at_end = list(stack)
+
+    if open_at_start:
+        prefix = "".join(open_at_start) + "… "
+    elif u_start > 0 and en[:u_start].rstrip().endswith(";"):
+        prefix = "… "
+    else:
+        prefix = ""
+
+    if open_at_end:
+        closers = "".join(EN_CLOSING_DELIM[d] for d in reversed(open_at_end))
+        suffix = " …" + closers
+    elif en[u_start:u_end].rstrip().endswith(";"):
+        suffix = " …"
+    else:
+        suffix = ""
+
+    return prefix, suffix
+
+def _fallback_english_spans(note: dict, en: str) -> List[List[int]]:
+    """Fallback span lookup when an older JSONL lacks english_char_spans."""
+    anchor = note.get("english_anchor", "")
+    if not anchor:
+        return []
+    pieces = [p.strip("“”‘’\"' ") for p in anchor.split("…") if p.strip()]
+    if not pieces:
+        return []
+    offs: List[List[int]] = []
+    cursor = 0
+    for p in pieces:
+        m = re.search(re.escape(p), en[cursor:], re.IGNORECASE)
+        if not m:
+            return []
+        s_idx = cursor + m.start()
+        e_idx = cursor + m.end()
+        offs.append([s_idx, e_idx])
+        cursor = e_idx
+    return offs
+
 def build_english_chapter_html(chapter_num: int, title: str, records: List[dict]) -> tuple[str, list[str]]:
-    """English-only chapter: smooth prose with [N] markers only for cultural notes."""
+    """English-only chapter: smooth prose with [N] markers synthesized at English sentence boundaries for cultural notes."""
     body_parts = [f'<h1 class="chapter-title">{html.escape(title)}</h1>']
     hidden_popups = []
     visible_endnotes = []
@@ -628,32 +779,116 @@ def build_english_chapter_html(chapter_num: int, title: str, records: List[dict]
             if sent_in_para > 1 and sent_in_para % 5 == 0:
                 para_tokens.append(f'<span class="s-num">.{sent_in_para:02d}</span>')
 
-            en = html.escape(sent["english"].strip())
+            raw_en = sent["english"]
+            lstrip_len = len(raw_en) - len(raw_en.lstrip())
+            en = raw_en.strip()
             cultural_notes = [
                 n for n in sent.get("notes", []) if n.get("category") == "cultural"
             ]
 
-            if cultural_notes:
-                ref_id = f"en-ref-c{chapter_num}-n{note_counter}"
-                note_id = f"en-note-c{chapter_num}-n{note_counter}"
-                para_tokens.append(
-                    f'{en}<a id="{ref_id}" href="popups.xhtml#{note_id}" epub:type="noteref" class="en-sent-ref">[{note_counter}]</a> '
-                )
-                notes_html = format_notes_list_en(cultural_notes)
+            if not cultural_notes:
+                para_tokens.append(f"{html.escape(en)} ")
+                sent_in_para += 1
+                continue
 
-                hidden_popups.append(
-                    f'<aside id="{note_id}" epub:type="footnote" class="popup-entry">'
-                    f"{notes_html}"
-                    f"</aside>"
-                )
+            base_units = split_english_sentences(en)
+            if not base_units:
+                base_units = [(0, len(en))]
 
-                location = f"{para_counter}.{sent_in_para:02d}"
-                for n in cultural_notes:
-                    visible_endnotes.append(format_single_endnote_en(n, ref_id, location))
+            # Normalize spans into `en` coordinate space (with fallback if missing)
+            resolved_notes = []
+            for n in cultural_notes:
+                raw_spans = n.get("english_char_spans")
+                if raw_spans:
+                    spans = [[max(0, cs[0] - lstrip_len), max(0, cs[1] - lstrip_len)] for cs in raw_spans]
+                else:
+                    spans = _fallback_english_spans(n, en)
+                resolved_notes.append((n, spans))
 
-                note_counter += 1
-            else:
-                para_tokens.append(f"{en} ")
+            # Map each note to base_units; merge adjacent units if a single note spans multiple units
+            uf = list(range(len(base_units)))
+            def find(x: int) -> int:
+                while uf[x] != x:
+                    uf[x] = uf[uf[x]]
+                    x = uf[x]
+                return x
+
+            note_unit_targets = []
+            for n, spans in resolved_notes:
+                hits = [
+                    ui for ui, (us, ue) in enumerate(base_units)
+                    if any(not (ce <= us or cs >= ue) for cs, ce in spans)
+                ]
+                if not hits:
+                    hits = [len(base_units) - 1]
+                first_h, last_h = hits[0], hits[-1]
+                r = find(first_h)
+                for k in range(first_h + 1, last_h + 1):
+                    uf[find(k)] = r
+                note_unit_targets.append((first_h, n, spans))
+
+            # Reconstruct contiguous merged units in left-to-right order
+            merged_groups: List[tuple[int, int, List[tuple[dict, List[List[int]]]]]] = []
+            root_to_group_idx: dict[int, int] = {}
+            for ui, (us, ue) in enumerate(base_units):
+                r = find(ui)
+                if r not in root_to_group_idx:
+                    root_to_group_idx[r] = len(merged_groups)
+                    merged_groups.append((us, ue, []))
+                else:
+                    gi = root_to_group_idx[r]
+                    prev_s, _prev_e, g_notes = merged_groups[gi]
+                    merged_groups[gi] = (prev_s, ue, g_notes)
+
+            for first_h, n, spans in note_unit_targets:
+                gi = root_to_group_idx[find(first_h)]
+                merged_groups[gi][2].append((n, spans))
+
+            location = f"{para_counter}.{sent_in_para:02d}"
+            for gi, (u_start, u_end, unit_pairs) in enumerate(merged_groups):
+                gap = en[u_end:merged_groups[gi + 1][0]] if gi + 1 < len(merged_groups) else " "
+                unit_body = html.escape(en[u_start:u_end])
+
+                if unit_pairs:
+                    ref_id = f"en-ref-c{chapter_num}-n{note_counter}"
+                    note_id = f"en-note-c{chapter_num}-n{note_counter}"
+                    para_tokens.append(
+                        f'{unit_body}<a id="{ref_id}" href="popups.xhtml#{note_id}" epub:type="noteref" class="en-sent-ref">[{note_counter}]</a>{html.escape(gap)}'
+                    )
+
+                    unit_pairs = [
+                        pair
+                        for _idx, pair in sorted(
+                            enumerate(unit_pairs),
+                            key=lambda item: (
+                                (item[1][1][0][0], item[1][1][-1][1], item[0])
+                                if item[1][1]
+                                else (u_end, u_end, item[0])
+                            ),
+                        )
+                    ]
+                    unit_notes_only = [n for n, _ in unit_pairs]
+                    unit_notes_for_hl = [
+                        {"english_char_spans": spans} for _, spans in unit_pairs if spans
+                    ]
+                    prefix, suffix = synthesize_en_header_delimiters(en, u_start, u_end)
+                    head_mid = highlight_en_spans(en[u_start:u_end], unit_notes_for_hl, offset=u_start)
+                    en_head_html = f"{html.escape(prefix)}{head_mid}{html.escape(suffix)}"
+                    notes_html = format_notes_list_en(unit_notes_only)
+
+                    hidden_popups.append(
+                        f'<aside id="{note_id}" epub:type="footnote" class="popup-entry">'
+                        f'<div lang="en" class="note-head-en en-note">{en_head_html}</div>'
+                        f"{notes_html}"
+                        f"</aside>"
+                    )
+
+                    for n in unit_notes_only:
+                        visible_endnotes.append(format_single_endnote_en(n, ref_id, location))
+
+                    note_counter += 1
+                else:
+                    para_tokens.append(f"{unit_body}{html.escape(gap)}")
 
             sent_in_para += 1
 
