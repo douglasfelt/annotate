@@ -150,6 +150,8 @@ def generate_book_metadata(epub_path: Path, reasoning_effort: str) -> dict:
     creators = book.get_metadata("DC", "creator")
     publishers = book.get_metadata("DC", "publisher")
     rights = book.get_metadata("DC", "rights")
+    sources = book.get_metadata("DC", "source")
+    identifiers = book.get_metadata("DC", "identifier")
 
     raw_title = titles[0][0] if titles else ""
     clean_title = re.sub(
@@ -157,13 +159,20 @@ def generate_book_metadata(epub_path: Path, reasoning_effort: str) -> dict:
     ).strip()
     raw_author = creators[0][0] if creators else ""
 
-    # Check title, publisher, rights, and opening paragraphs for Project Gutenberg attribution
+    # Check Dublin Core metadata, opening paragraphs, and raw front-matter HTML for Project Gutenberg attribution
     all_meta_text = " ".join(
-        str(x[0]) for x in (titles + publishers + rights)
+        str(x[0]) for x in (titles + publishers + rights + sources + identifiers)
     ).lower()
     opening_paras = extract_chinese_paragraphs(epub_path)[:2]
-    is_gutenberg = "gutenberg" in all_meta_text or any(
-        "gutenberg" in p.lower() for p in opening_paras
+    raw_front_html = ""
+    for item_id, _linear in book.spine[:3]:
+        item = book.get_item_with_id(item_id)
+        if item and item.get_type() == ITEM_DOCUMENT:
+            raw_front_html += item.get_content().decode("utf-8", errors="ignore").lower()
+    is_gutenberg = (
+        "gutenberg" in all_meta_text
+        or "gutenberg" in raw_front_html
+        or any("gutenberg" in p.lower() for p in opening_paras)
     )
 
     prompt = f"""Extract and translate the bibliographic metadata for this Chinese literary work into English and Chinese.
@@ -182,7 +191,10 @@ Is Project Gutenberg source: {'Yes — set source_note to "Sourced from the Proj
         response_format=BookMetadata,
     )
     meta = response.choices[0].message.parsed
-    return {"type": "metadata", **meta.model_dump()}
+    data = meta.model_dump()
+    if is_gutenberg and not data.get("source_note"):
+        data["source_note"] = "Sourced from the Project Gutenberg eBook"
+    return {"type": "metadata", **data}
 
 TERMINAL_PUNCT = ("。", "！", "？", "」", "』", "…")
 SENTENCE_END_PUNCT = ("。", "！", "？")
