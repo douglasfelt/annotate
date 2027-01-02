@@ -134,6 +134,7 @@ For EACH indexed sentence `[i]`:
 
 STYLE CONVENTIONS FOR ENGLISH TRANSLATIONS & NOTES:
 - Pinyin orthography: Use standard Hanyu Pinyin with tone marks in pinyin fields and notes. Join syllables within multi-syllable words (e.g., "Yǐwèi", "Qiánlóng", "Sūzhōu") and capitalize proper nouns, personal names, place names, reign eras, and cyclical year names (e.g., "Yǐwèi year of the Qiánlóng reign").
+- Ellipses: In Chinese text (including `term` and Chinese patterns/citations inside `note`), always use the double Chinese ellipsis `……` (two `…`, no spaces). In Latin text (Pinyin fields, `english_anchor`, `english`, and English/Pinyin portions of `note`), always use a single typographic ellipsis `…` (never `……` or `...`), spaced on both sides when standing for omitted words (e.g., `rú … rán`, `rather than … better to`, `why … instead`).
 - Quotation marks & literary titles: Always use typographic curly double quotes (“ ”) and curly single quotes/apostrophes (‘ ’)—never straight ASCII quotes (" or '). Format titles of books, poems, and plays in Title Case enclosed in curly double quotes (e.g., “Song of the Pipa” or “Romance of the Western Chamber”)—or curly single quotes (‘...’) when nested inside an open double-quoted speech—rather than raw Chinese book-title brackets 《》 inside English prose.
 - Chapter and volume headings: Do NOT enclose translated chapter, volume, or section headings (or their subtitles) in quotation marks unless quotes appear in the Chinese source text, and omit trailing periods. For headings structured as 第X卷 … (e.g., 第一卷 閨房記樂), omit translating 卷 (“Volume”/“Book”) and format them consistently in Title Case using just the English ordinal/number word followed by a colon (e.g., One: The Joys of the Inner Chambers).
 
@@ -517,6 +518,70 @@ def strip_phrase_break_punct(sent: SentenceAnnotation) -> None:
         py = TRAILING_BREAK_PY_RE.sub(r"\1", py).strip()
         ph.pinyin = py
 
+ELLIPSIS_RUN_RE = re.compile(r"([ \t]*)(?:\.{3,}|…+)([ \t]*)")
+CJK_ELLIPSIS_NEIGHBOR_PUNCT = set("。，「」『』、；：")
+
+def _is_cjk_ellipsis_neighbor(ch: str) -> bool:
+    return bool(ch) and ("\u4e00" <= ch <= "\u9fff" or ch in CJK_ELLIPSIS_NEIGHBOR_PUNCT)
+
+def _is_latin_word(ch: str) -> bool:
+    return bool(ch) and ch.isalnum() and not ("\u4e00" <= ch <= "\u9fff")
+
+def normalize_ellipses(text: str, mode: Literal["zh", "latin", "mixed"]) -> str:
+    """Normalizes ellipses: Chinese uses double ……; Latin/Pinyin/English uses typographic …."""
+    if not text or ("…" not in text and "..." not in text):
+        return text
+
+    if mode == "zh":
+        return ELLIPSIS_RUN_RE.sub("……", text)
+
+    def repl(m: re.Match[str]) -> str:
+        pre_ws, post_ws = m.group(1), m.group(2)
+        left = text[m.start() - 1] if m.start() > 0 else ""
+        right = text[m.end()] if m.end() < len(text) else ""
+
+        if mode == "mixed" and (_is_cjk_ellipsis_neighbor(left) or _is_cjk_ellipsis_neighbor(right)):
+            out_pre = (
+                " "
+                if (pre_ws and not _is_cjk_ellipsis_neighbor(left) and left not in ("", "“", "‘", "(", "["))
+                else ""
+            )
+            out_post = (
+                " "
+                if (
+                    post_ws
+                    and not _is_cjk_ellipsis_neighbor(right)
+                    and right not in ("", "”", "’", ")", "]", ",", ".", ";", ":", "?", "!")
+                )
+                else ""
+            )
+            return f"{out_pre}……{out_post}"
+
+        need_pre = bool(pre_ws) or (_is_latin_word(left) and (_is_latin_word(right) or bool(post_ws)))
+        if left in ("", "“", "‘", "(", "["):
+            need_pre = False
+        need_post = (
+            bool(post_ws) and right not in ("", "”", "’", ")", "]", ",", ".", ";", ":", "?", "!")
+        ) or (_is_latin_word(right) and (_is_latin_word(left) or bool(pre_ws)))
+        if right in ("", "”", "’", ")", "]", ",", ".", ";", ":", "?", "!"):
+            need_post = False
+
+        return f"{' ' if need_pre else ''}…{' ' if need_post else ''}"
+
+    return ELLIPSIS_RUN_RE.sub(repl, text)
+
+def normalize_sentence_ellipses(sent: SentenceAnnotation) -> None:
+    """Applies typographic ellipsis rules across sentence phrases, translation, and notes."""
+    for ph in sent.phrases:
+        ph.pinyin = normalize_ellipses(ph.pinyin, "latin")
+    sent.english = normalize_ellipses(sent.english, "mixed")
+    for n in sent.notes:
+        n.term = normalize_ellipses(n.term, "zh")
+        n.pinyin = normalize_ellipses(n.pinyin, "latin")
+        n.english_anchor = normalize_ellipses(n.english_anchor, "mixed")
+        n.meaning = normalize_ellipses(n.meaning, "mixed")
+        n.note = normalize_ellipses(n.note, "mixed")
+
 def resolve_note_spans(note: NoteItem, sentence_zh: str) -> tuple[List[tuple[int, int]], List[str]]:
     """Resolves NoteItem.source_spans + 0-based occurrence into [(start, end), ...] in sentence_zh."""
     if not note.source_spans or any(not sp for sp in note.source_spans):
@@ -702,6 +767,7 @@ def annotate_paragraph(
         else:
             for sent in parsed.sentences:
                 strip_phrase_break_punct(sent)
+                normalize_sentence_ellipses(sent)
             errors = validate_annotation(parsed, input_sentences)
 
         if not errors:
