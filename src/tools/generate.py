@@ -41,12 +41,36 @@ class BookMetadata(BaseModel):
 
 
 class PhraseChunk(BaseModel):
-    chinese: str = Field(description="Clause or phrase segment split at natural punctuation (commas, semicolons, colons).")
-    pinyin: str = Field(description="Hanyu Pinyin with tone marks and natural word spacing for this phrase.")
+    chinese: str = Field(
+        description=(
+            "Clause or phrase segment split at natural break punctuation (such as ，；：。！？), "
+            "with trailing comma/semicolon/colon/full-stop punctuation (，、；：。) omitted, while keeping ？, ！, quotation marks, brackets, and parentheses."
+        )
+    )
+    pinyin: str = Field(
+        description="Hanyu Pinyin with tone marks and natural word spacing for this phrase, with no trailing comma, semicolon, colon, or period."
+    )
 
 
 class NoteItem(BaseModel):
-    term: str = Field(description="The Chinese character, word, particle, idiom, or cultural term explained.")
+    term: str = Field(
+        description="The Chinese character, word, particle, idiom, or cultural term explained (in Chinese characters, never pinyin)."
+    )
+    source_spans: List[str] = Field(
+        description=(
+            "Exact verbatim substring(s) from THIS sentence's 'chinese' text corresponding to 'term', "
+            "in left-to-right source order. Usually 1 item equal to 'term'; use 2+ items for discontinuous "
+            "patterns or paired terms (e.g. ['與其', '不如'], ['翁', '姑'], ['負', '債']). "
+            "Every string MUST appear verbatim in THIS sentence's 'chinese'."
+        )
+    )
+    occurrence: int = Field(
+        default=0,
+        description=(
+            "0-based occurrence index of source_spans[0] in THIS sentence's 'chinese' "
+            "(0 = first occurrence, 1 = second occurrence, etc.)."
+        ),
+    )
     pinyin: str = Field(description="Pinyin with tone marks for this specific usage.")
     english_anchor: str = Field(
         description=(
@@ -69,14 +93,18 @@ class SentenceAnnotation(BaseModel):
     chinese: str = Field(description="Exact original Chinese sentence [N], copied verbatim without modification.")
     phrases: List[PhraseChunk] = Field(
         description=(
-            "This single sentence broken into shorter clause/phrase chunks (split on internal punctuation like ，、；：) "
-            "with matching pinyin. Concatenating all phrase 'chinese' fields must equal the sentence verbatim."
+            "This single sentence broken into shorter clause/phrase chunks (split on internal break punctuation like ，；：, "
+            "keeping 、 intact unless a list is very long) with matching pinyin. Omit trailing break punctuation (，、；：。) "
+            "from both 'chinese' and 'pinyin' in each chunk, while keeping ？, ！, quotation marks, brackets, and parentheses."
         )
     )
     english: str = Field(description="Natural, literary English translation of this specific sentence.")
     notes: List[NoteItem] = Field(
         default_factory=list,
-        description="Thorough notes for Western readers explaining ONLY terms, grammar, or cultural context in this specific sentence."
+        description=(
+            "Thorough notes for Western readers explaining ONLY terms, grammar, or cultural context in this specific sentence, "
+            "ordered strictly by their position in 'chinese'."
+        )
     )
 
 class ParagraphAnnotation(BaseModel):
@@ -88,15 +116,16 @@ SYSTEM_PROMPT = """You are an expert translator, sinologist, and annotator of Qi
 You will be given the full current paragraph for context, followed by an indexed list of pre-split sentences `[0]` .. `[N-1]` to annotate.
 For EACH indexed sentence `[i]`:
 1. Return one `SentenceAnnotation` with matching `sentence_index` and exact verbatim `chinese` (never drop, add, or alter any character or punctuation). Return ALL `N` sentences in order `0 .. N-1`.
-2. Split that sentence into shorter clause-level phrase chunks at internal punctuation (such as ，、；：) so long classical sentences are easy to follow. IMPORTANT: Preserve all original Chinese punctuation (commas, periods, quotation marks, parentheses, etc.) attached to the phrase chunk where it occurs—never strip punctuation. Concatenating all `phrases[k].chinese` MUST reproduce `chinese` verbatim.
+2. Split that sentence into shorter clause-level phrase chunks at break punctuation (`，；：。！？`—keep `、` unsplit unless an enumerated list would make a chunk longer than ~15 characters) so long classical sentences are easy to follow. Omit trailing comma/semicolon/colon/full-stop punctuation (`，、；：。`) from the end of each `PhraseChunk.chinese` (including immediately before a trailing closing quote `」』`) and omit the corresponding trailing `, ; : .` from `PhraseChunk.pinyin`. Keep `？`/`！`, all quotation marks (`「」『』`), book-title brackets (`《》`), and parentheses (`（）`) in `PhraseChunk.chinese` where they occur, and preserve all other characters verbatim.
 3. Provide a fluent, faithful English translation of that sentence that flows naturally with surrounding sentences in the paragraph.
    - NARRATIVE VOICE & PRONOUN CONSISTENCY: This work is an autobiographical first-person memoir narrated by Shen Fu (余 / 吾 = "I"). Pre-modern Chinese frequently omits subjects and pronouns across long stretches of text. Whenever a verb lacks an explicit subject and refers to the narrator (Shen Fu) or the narrator and his wife Yun (芸) together, consistently supply first-person pronouns ("I", "me", "my", "we", "us", "our"). NEVER drift into third-person ("he", "she", "they", "them") for actions performed by Shen Fu or the couple together unless the text explicitly shifts to describing third parties alone.
    - QUOTATIONS: Every input sentence is already quote-balanced. Ensure English curly double quotes (“ ”) are balanced within each sentence, and render inner 『...』 quotes using curly single quotes (‘...’).
-4. Provide thorough, informative notes for Western readers for terms/constructions occurring IN THAT SENTENCE ONLY, classifying each note into exactly one of three categories:
+4. Provide thorough, informative notes for Western readers for terms/constructions occurring IN THAT SENTENCE ONLY, ordered strictly in left-to-right order of their appearance in `chinese`. Classify each note into exactly one of three categories:
    - "grammar": Classical pronouns on first appearance (e.g., 余 yú for 'I', 吾 wú, 君 jūn, 汝 rǔ), classical particles and function words (e.g., 之 zhī, 者 zhě, 也 yě, 矣 yǐ, 焉 yān, 哉 zāi, 而 ér, 以 yǐ, 其 qí), and classical syntactic patterns, explaining how they differ from modern Mandarin.
    - "vocabulary": Individual characters or words used in an older classical sense that differs from modern Mandarin, as well as four-character idioms (chengyu) and figurative expressions.
    - "cultural": Qing-dynasty social customs, historical context, Suzhou/regional geography, architecture/gardens, clothing, extended family relationships, and classical literary allusions.  Identify the author and dynasty of all referenced works.
   Also:
+    - Always populate `source_spans` with exact verbatim substring(s) from THIS sentence's `chinese` text (in source order) corresponding to `term`, and set `occurrence` to the 0-based occurrence index of `source_spans[0]` in THIS sentence's `chinese` (0 for the first occurrence, 1 for the second, etc.). Never cite words from neighboring sentences.
     - Always populate `english_anchor` with the exact English phrase from your translation that the note explains, and write the note so it reads smoothly alongside the English text.
     - Avoid comments in the notes about the author's intent in describing things a certain way; focus on the more general use of the term.
     - When explaining traditional dates (e.g. "Guǐwèi year of the Qiánlóng reign") always provide the Western equivalent date/year)
@@ -457,11 +486,62 @@ def format_glossary(glossary: List[dict]) -> str:
         for entry in glossary
     )
 
+BREAK_PUNCT_ZH = "，、；：。"
+BREAK_PUNCT_PY = ",;:.，、；：。"
+TRAILING_BREAK_ZH_RE = re.compile(r"[，、；：。]+([」』”’]*)$")
+TRAILING_BREAK_PY_RE = re.compile(r"[,;:.，、；：。]+([”’]*)$")
+
+def strip_phrase_break_punct(sent: SentenceAnnotation) -> None:
+    """Strips stray trailing break punctuation (before optional closing quotes) from phrases and pinyin."""
+    for ph in sent.phrases:
+        ph.chinese = TRAILING_BREAK_ZH_RE.sub(r"\1", ph.chinese).strip()
+        ph.pinyin = TRAILING_BREAK_PY_RE.sub(r"\1", ph.pinyin.strip()).strip()
+
+def resolve_note_spans(note: NoteItem, sentence_zh: str) -> tuple[List[tuple[int, int]], List[str]]:
+    """Resolves NoteItem.source_spans + 0-based occurrence into [(start, end), ...] in sentence_zh."""
+    if not note.source_spans or any(not sp for sp in note.source_spans):
+        return [], [f"Note for {note.term!r} has empty source_spans."]
+
+    span0 = note.source_spans[0]
+    starts: List[int] = []
+    pos = 0
+    while True:
+        found = sentence_zh.find(span0, pos)
+        if found == -1:
+            break
+        starts.append(found)
+        pos = found + len(span0)
+
+    if not starts:
+        return [], [
+            f"Note for {note.term!r} has source_spans[0]={span0!r} which does not appear verbatim in {sentence_zh!r}."
+        ]
+
+    if note.occurrence < 0 or note.occurrence >= len(starts):
+        return [], [
+            f"Note for {note.term!r} has occurrence={note.occurrence}, but {span0!r} occurs {len(starts)} time(s) in {sentence_zh!r}."
+        ]
+
+    start0 = starts[note.occurrence]
+    cursor = start0 + len(span0)
+    offsets: List[tuple[int, int]] = [(start0, cursor)]
+
+    for idx, sp in enumerate(note.source_spans[1:], start=1):
+        found = sentence_zh.find(sp, cursor)
+        if found == -1:
+            return [], [
+                f"Note for {note.term!r} has source_spans[{idx}]={sp!r} not found in order after offset {cursor} in {sentence_zh!r}."
+            ]
+        offsets.append((found, found + len(sp)))
+        cursor = found + len(sp)
+
+    return offsets, []
+
 def validate_annotation(
     result: ParagraphAnnotation,
     input_sentences: List[str],
 ) -> List[str]:
-    """Validates 1-to-1 sentence alignment, round-trip preservation, and balanced English curly quotes."""
+    """Validates 1-to-1 alignment, phrase preservation, balanced English quotes, and note source_spans."""
     errors: List[str] = []
 
     if len(result.sentences) != len(input_sentences):
@@ -478,18 +558,24 @@ def validate_annotation(
         )
         return errors
 
+    break_table = str.maketrans("", "", BREAK_PUNCT_ZH)
+
     for i, (sent, expected_zh) in enumerate(zip(result.sentences, input_sentences)):
         if sent.chinese != expected_zh:
             errors.append(
                 f"Sentence [{i}] 'chinese' was altered (expected {expected_zh!r}, got {sent.chinese!r})."
             )
 
-        joined_phrases = "".join(ph.chinese for ph in sent.phrases)
-        if joined_phrases != expected_zh:
-            errors.append(
-                f"Sentence [{i}] 'phrases' concatenation does not match input verbatim "
-                f"(expected {expected_zh!r}, got {joined_phrases!r})."
-            )
+        if not sent.phrases or any(not ph.chinese.strip() for ph in sent.phrases):
+            errors.append(f"Sentence [{i}] has empty 'phrases'.")
+        else:
+            joined_no_break = "".join(ph.chinese for ph in sent.phrases).translate(break_table)
+            expected_no_break = expected_zh.translate(break_table)
+            if joined_no_break != expected_no_break:
+                errors.append(
+                    f"Sentence [{i}] 'phrases' characters/quotes do not match input "
+                    f"(expected {expected_no_break!r}, got {joined_no_break!r})."
+                )
 
         if '"' in sent.english:
             errors.append(
@@ -513,7 +599,25 @@ def validate_annotation(
                     f"Sentence [{i}] has unbalanced curly double quotes “/” in English: {sent.english!r}"
                 )
 
+        for n in sent.notes:
+            _offsets, note_errs = resolve_note_spans(n, expected_zh)
+            for err in note_errs:
+                errors.append(f"Sentence [{i}]: {err}")
+
     return errors
+
+def sort_sentence_notes(result: ParagraphAnnotation) -> None:
+    """Sorts each sentence's notes in left-to-right Chinese source order using resolved source_spans."""
+    for sent in result.sentences:
+        if len(sent.notes) <= 1:
+            continue
+        keyed = []
+        for idx, note in enumerate(sent.notes):
+            offsets, errs = resolve_note_spans(note, sent.chinese)
+            sort_key = (offsets[0][0], offsets[-1][1], idx) if not errs and offsets else (len(sent.chinese), len(sent.chinese), idx)
+            keyed.append((sort_key, note))
+        keyed.sort(key=lambda item: item[0])
+        sent.notes = [item[1] for item in keyed]
 
 def annotate_paragraph(
     paragraph: str,
@@ -576,9 +680,12 @@ def annotate_paragraph(
         if parsed is None:
             errors = ["Model returned no parsed ParagraphAnnotation (possible refusal)."]
         else:
+            for sent in parsed.sentences:
+                strip_phrase_break_punct(sent)
             errors = validate_annotation(parsed, input_sentences)
 
         if not errors:
+            sort_sentence_notes(parsed)
             return parsed, len(input_sentences), validation_retries
 
         if attempt == max_attempts - 1:
@@ -748,14 +855,27 @@ def main():
                     })
                     new_terms += 1
 
+        annotation_dict = result.model_dump(
+            exclude={
+                "sentences": {
+                    "__all__": {
+                        "sentence_index": True,
+                        "notes": {"__all__": {"occurrence"}},
+                    }
+                }
+            }
+        )
+        for sent_obj, sent_dict in zip(result.sentences, annotation_dict["sentences"]):
+            for note_obj, note_dict in zip(sent_obj.notes, sent_dict["notes"]):
+                offsets, _errs = resolve_note_spans(note_obj, sent_obj.chinese)
+                note_dict["char_spans"] = [[s, e] for s, e in offsets]
+
         record_type = "chapter_title" if is_chapter_heading(para) else "paragraph"
         record = {
             "type": record_type,
             "paragraph_index": idx,
             "original_paragraph": para,
-            "annotation": result.model_dump(
-                exclude={"sentences": {"__all__": {"sentence_index"}}}
-            ),
+            "annotation": annotation_dict,
         }
         with open(output_jsonl, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
