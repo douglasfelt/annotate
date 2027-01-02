@@ -275,16 +275,16 @@ def build_title_page_html(metadata: dict) -> str:
 </div>"""
 
 def group_into_chapters(records: List[dict]) -> tuple[List[dict], List[dict]]:
-    """Separates pre-chapter title lines from the four scroll (卷) chapters."""
+    """Separates pre-chapter front matter from chapters marked with type 'chapter_title'."""
     front_matter = []
     chapters = []
     current = None
 
     for rec in records:
-        orig = re.sub(r"\s+", " ", rec["original_paragraph"]).strip()
-        if "卷" in orig and len(orig) <= 25 and not orig.endswith(("。", "！", "？", "」")):
+        if rec.get("type") == "chapter_title":
             if current is not None and current["records"]:
                 chapters.append(current)
+            orig = re.sub(r"\s+", " ", rec["original_paragraph"]).strip()
             en_heading = re.sub(
                 r"\s+",
                 " ",

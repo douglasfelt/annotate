@@ -178,8 +178,8 @@ def extract_chinese_paragraphs(epub_path: Path) -> List[str]:
     """
     Extracts true Chinese paragraphs from Gutenberg EPUBs:
     - Skips Gutenberg header/title boilerplate.
-    - Unwraps ~32-char hard line wraps without inserting spaces.
-    - Detects real paragraph endings where short lines end with terminal punctuation.
+    - Unwraps 30-char hard line wraps without inserting spaces.
+    - Detects real paragraph endings where short lines (< 30 chars) end with terminal punctuation.
     - Merges <p> tags that Gutenberg split mid-sentence across page boundaries.
     """
     book = epub.read_epub(str(epub_path))
@@ -218,8 +218,8 @@ def extract_chinese_paragraphs(epub_path: Path) -> List[str]:
                 ln_no_space = ln_clean.replace(" ", "")
                 current_para += ln_no_space
 
-                # A line shorter than 28 chars ending in terminal punctuation marks a paragraph break
-                if len(ln_no_space) < 28 and current_para.endswith(TERMINAL_PUNCT):
+                # A line shorter than the 30-char wrap width ending in terminal punctuation marks a paragraph break
+                if len(ln_no_space) < 30 and current_para.endswith(TERMINAL_PUNCT):
                     raw_paragraphs.append(current_para)
                     current_para = ""
 
@@ -415,8 +415,9 @@ def main():
                     })
                     new_terms += 1
 
+        record_type = "chapter_title" if is_chapter_heading(para) else "paragraph"
         record = {
-            "type": "paragraph",
+            "type": record_type,
             "paragraph_index": idx,
             "original_paragraph": para,
             "annotation": result.model_dump(),
