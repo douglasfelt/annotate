@@ -99,6 +99,7 @@ For each paragraph provided:
 STYLE CONVENTIONS FOR ENGLISH TRANSLATIONS & NOTES:
 - Pinyin orthography: Use standard Hanyu Pinyin with tone marks in pinyin fields and notes. Join syllables within multi-syllable words (e.g., "Yǐwèi", "Qiánlóng", "Sūzhōu") and capitalize proper nouns, personal names, place names, reign eras, and cyclical year names (e.g., "Yǐwèi year of the Qiánlóng reign").
 - Quotation marks & literary titles: Always use typographic curly double quotes (“ ”) and curly single quotes/apostrophes (‘ ’)—never straight ASCII quotes (" or '). Format titles of books, poems, and plays in Title Case enclosed in curly double quotes (e.g., “Song of the Pipa” or “Romance of the Western Chamber”) rather than raw Chinese book-title brackets 《》 inside English prose.
+- Chapter and volume headings: Do NOT enclose translated chapter, volume, or section headings (or their subtitles) in quotation marks unless quotes appear in the Chinese source text, and omit trailing periods. For headings structured as 第X卷 … (e.g., 第一卷 閨房記樂), omit translating 卷 (“Volume”/“Book”) and format them consistently in Title Case using just the English ordinal/number word followed by a colon (e.g., One: The Joys of the Inner Chambers).
 
 CRITICAL RULE ON REPETITION:
 You will be given a running list of (term | pinyin | meaning) entries ALREADY explained earlier in the book.
@@ -296,13 +297,19 @@ def annotate_paragraph(
     """Calls gpt-6-luna with Structured Outputs and the running glossary."""
     glossary_block = format_glossary(glossary)
 
+    heading_note = (
+        " (CHAPTER HEADING — omit translating 卷 as Volume/Book and render 第X卷 as 'One:', 'Two:', etc.; do not enclose the translated title or subtitle in quotation marks, and omit any trailing period)"
+        if is_chapter_heading(paragraph)
+        else ""
+    )
+
     user_prompt = f"""### ALREADY EXPLAINED TERMS (DO NOT REPEAT SAME MEANING)
 {glossary_block}
 
 ### PREVIOUS PARAGRAPH (FOR CONTEXT ONLY — DO NOT TRANSLATE)
 {prev_paragraph if prev_paragraph else "[Start of book]"}
 
-### CURRENT PARAGRAPH TO ANNOTATE
+### CURRENT PARAGRAPH TO ANNOTATE{heading_note}
 {paragraph}"""
 
     response = client.beta.chat.completions.parse(
